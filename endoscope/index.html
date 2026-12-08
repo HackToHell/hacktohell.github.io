@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Endoscope WebUSB Viewer (FOSS)</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #0e1014; color: #e8ecf1;
+    font-family: system-ui, -apple-system, sans-serif;
+    display: flex; flex-direction: column; height: 100dvh; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 12px; background: #161a22; border-bottom: 1px solid #262c38;
+  }
+  button {
+    background: #242b38; color: #e8ecf1; border: 1px solid #353f52;
+    border-radius: 8px; padding: 8px 12px; cursor: pointer; font-size: 13px;
+    touch-action: manipulation;
+  }
+  button.primary { background: #2563eb; border-color: #3b82f6; font-weight: 600; }
+  button.danger { background: #991b1b; border-color: #dc2626; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  #status {
+    margin-left: auto; font-size: 12px; color: #94a3b8;
+    font-variant-numeric: tabular-nums;
+  }
+  main {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    overflow: hidden; position: relative; background: #000;
+  }
+  #view {
+    max-width: 100%; max-height: 100%; object-fit: contain;
+    transition: transform 0.12s ease; display: none;
+  }
+  #placeholder {
+    text-align: center; padding: 24px; max-width: 420px; color: #94a3b8;
+    line-height: 1.5; font-size: 14px;
+  }
+  #logbox {
+    display: none; max-height: 140px; overflow: auto;
+    background: #0b0d11; border-top: 1px solid #262c38;
+    font-family: ui-monospace, monospace; font-size: 11px;
+    padding: 8px 12px; color: #94a3b8; white-space: pre-wrap;
+  }
+</style>
+</head>
+<body>
+  <header>
+    <button id="btnConnect" class="primary">Connect</button>
+    <button id="btnDisconnect" class="danger" disabled>Disconnect</button>
+    <button id="btnRotate" disabled>Rotate</button>
+    <button id="btnMirror" disabled>Mirror</button>
+    <button id="btnSnap" disabled>Snapshot</button>
+    <button id="btnFS">Fullscreen</button>
+    <button id="btnLog">Log</button>
+    <span id="status">Idle</span>
+  </header>
+
+  <main>
+    <img id="view" alt="Endoscope stream">
+    <div id="placeholder">
+      Plug in your <strong>UseePlus / supercamera</strong> USB endoscope and tap <strong>Connect</strong>.<br><br>
+      Runs 100% locally in your browser via WebUSB. No internet or permissions other than USB are used.
+    </div>
+  </main>
+
+  <pre id="logbox"></pre>
+
+<script>
+"use strict";
+
+const KNOWN_DEVICES = [
+  { vendorId: 0x2ce3, productId: 0x3828 },
+  { vendorId: 0x0329, productId: 0x2022 },
+];
+const EP_OUT = 1, EP_IN = 1;
+const EP_IAP_OUT = 2;
+const MAGIC_INIT = new Uint8Array([0xff, 0x55, 0xff, 0x55, 0xee, 0x10]);
+const CONNECT_CMD = new Uint8Array([0xbb, 0xaa, 0x05, 0x00, 0x00]);
+const HEADER_SIZE = 12;
+const SLOT_SIZE = 1024;
+const READ_SIZE = 65536;
+
+const $ = (id) => document.getElementById(id);
+const view = $("view");
+const placeholder = $("placeholder");
+const statusEl = $("status");
+const logbox = $("logbox");
+const btnConnect = $("btnConnect");
+const btnDisconnect = $("btnDisconnect");
+const btnRotate = $("btnRotate");
+const btnMirror = $("btnMirror");
+const btnSnap = $("btnSnap");
+
+let device = null;
+let running = false;
+let currentBlob = null;
+let currentUrl = null;
+let angle = 0;
+let mirror = 1;
+
+function log(msg) {
+  const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  logbox.textContent += line + "\n";
+  logbox.scrollTop = logbox.scrollHeight;
+}
+
+function setStatus(text) {
+  statusEl.textContent = text;
+}
+
+function applyTransform() {
+  view.style.transform = `rotate(${angle}deg) scaleX(${mirror})`;
+}
+
+function setConnectedUI(connected) {
+  btnConnect.disabled = connected;
+  btnDisconnect.disabled = !connected;
+  btnRotate.disabled = !connected;
+  btnMirror.disabled = !connected;
+  btnSnap.disabled = !connected;
+}
+
+/**
+ * Reassembles JPEG frames across arbitrary bulk transfer sizes
+ * (handles both 944-byte per-packet transfers and 64KB batched transfers).
+ */
+class FrameAssembler {
+  constructor() {
+    this.reset();
+  }
+  reset() {
+    this.chunks = [];
+    this.total = 0;
+    this.fid = null;
+  }
+  feed(data, onFrame) {
+    const n = data.length;
+    let p = 0;
+    while (p + HEADER_SIZE <= n) {
+      if (data[p] !== 0xaa || data[p + 1] !== 0xbb) {
+        this.reset();
+        return;
+      }
+      const plen = data[p + 3] | (data[p + 4] << 8);
+      const end = p + 5 + plen;
+      if (end > n || end < p + HEADER_SIZE) {
+        this.reset();
+        return;
+      }
+      const fid = data[p + 5];
+      const payload = data.subarray(p + HEADER_SIZE, end);
+
+      if (payload.length >= 2 && payload[0] === 0xff && payload[1] === 0xd8) {
+        this.chunks = [payload];
+        this.total = payload.length;
+        this.fid = fid;
+      } else if (this.fid === fid && this.chunks.length > 0) {
+        this.chunks.push(payload);
+        this.total += payload.length;
+      } else {
+        this.reset();
+      }
+
+      if (this.total >= 4 && this.chunks.length > 0) {
+        // Check JPEG End-of-Image marker (FF D9) across the last 2 bytes (even if split across chunks)
+        let b1, b2;
+        if (payload.length >= 2) {
+          b1 = payload[payload.length - 2];
+          b2 = payload[payload.length - 1];
+        } else if (payload.length === 1 && this.chunks.length >= 2) {
+          const prev = this.chunks[this.chunks.length - 2];
+          b1 = prev[prev.length - 1];
+          b2 = payload[0];
+        }
+        if (b1 === 0xff && b2 === 0xd9) {
+          const out = new Uint8Array(this.total);
+          let off = 0;
+          for (const c of this.chunks) {
+            out.set(c, off);
+            off += c.length;
+          }
+          this.reset();
+          if (out[0] === 0xff && out[1] === 0xd8) {
+            onFrame(out);
+          }
+        }
+      }
+
+      if (end === n) break;
+      p += SLOT_SIZE;
+    }
+  }
+}
+
+async function initDevice(dev, withIapMagic = false) {
+  await dev.open();
+  log(`Opened ${dev.productName || "camera"} (${dev.vendorId.toString(16)}:${dev.productId.toString(16)})`);
+
+  try {
+    await dev.selectConfiguration(1);
+  } catch (e) {
+    log(`selectConfiguration(1): ${e.message}`);
+  }
+
+  if (withIapMagic) {
+    try {
+      await dev.claimInterface(0);
+    } catch (e) {
+      log(`claimInterface(0): ${e.message}`);
+    }
+  }
+
+  await dev.claimInterface(1);
+  // Cycle alt setting 0 -> 1 to cleanly re-arm the camera stream
+  try { await dev.selectAlternateInterface(1, 0); } catch (_) {}
+  await dev.selectAlternateInterface(1, 1);
+  try { await dev.clearHalt("out", EP_OUT); } catch (_) {}
+  try { await dev.clearHalt("in", EP_IN); } catch (_) {}
+
+  if (withIapMagic) {
+    try {
+      await dev.transferOut(EP_IAP_OUT, MAGIC_INIT);
+      log("Sent iAP MAGIC_INIT");
+    } catch (e) {
+      log(`iAP MAGIC_INIT skipped: ${e.message}`);
+    }
+  }
+
+  const r = await dev.transferOut(EP_OUT, CONNECT_CMD);
+  log(`Sent CONNECT_CMD (${r.status}, ${r.bytesWritten}B)`);
+}
+
+async function startStream(dev) {
+  device = dev;
+  running = true;
+  setConnectedUI(true);
+  setStatus("Connecting...");
+
+  try {
+    await initDevice(dev, false);
+  } catch (e) {
+    log(`Init failed: ${e.message}`);
+    setStatus(`Error: ${e.message}`);
+    await disconnect();
+    return;
+  }
+
+  const asm = new FrameAssembler();
+  let frameCount = 0;
+  let fpsCount = 0;
+  let lastFpsTime = performance.now();
+  let gotAnyPacket = false;
+
+  // Fallback timer: if no data arrives in 1.5s, send iAP MAGIC_INIT + CONNECT_CMD
+  const fallbackTimer = setTimeout(async () => {
+    if (!running || gotAnyPacket || !device) return;
+    log("No packets after 1.5s; trying iAP MAGIC_INIT fallback...");
+    try {
+      try { await device.claimInterface(0); } catch (_) {}
+      await device.transferOut(EP_IAP_OUT, MAGIC_INIT);
+      await device.transferOut(EP_OUT, CONNECT_CMD);
+    } catch (e) {
+      log(`Fallback init error: ${e.message}`);
+    }
+  }, 1500);
+
+  const onFrame = (jpegBytes) => {
+    frameCount++;
+    fpsCount++;
+    const blob = new Blob([jpegBytes], { type: "image/jpeg" });
+    const url = URL.createObjectURL(blob);
+    currentBlob = blob;
+    view.src = url;
+    if (view.style.display !== "block") {
+      view.style.display = "block";
+      placeholder.style.display = "none";
+    }
+    if (currentUrl) URL.revokeObjectURL(currentUrl);
+    currentUrl = url;
+
+    const now = performance.now();
+    if (now - lastFpsTime >= 1000) {
+      const fps = ((fpsCount * 1000) / (now - lastFpsTime)).toFixed(1);
+      const res = view.naturalWidth ? `${view.naturalWidth}x${view.naturalHeight}` : "";
+      setStatus(`${res} • ${fps} fps`);
+      fpsCount = 0;
+      lastFpsTime = now;
+    }
+  };
+
+  try {
+    while (running) {
+      const res = await dev.transferIn(EP_IN, READ_SIZE);
+      if (res.status === "stall") {
+        await dev.clearHalt("in", EP_IN);
+        continue;
+      }
+      if (!res.data || res.data.byteLength === 0) continue;
+      if (!gotAnyPacket) {
+        gotAnyPacket = true;
+        clearTimeout(fallbackTimer);
+        log(`First packet received: ${res.data.byteLength} bytes`);
+      }
+      const chunk = new Uint8Array(res.data.buffer, res.data.byteOffset, res.data.byteLength);
+      asm.feed(chunk, onFrame);
+    }
+  } catch (e) {
+    if (running) {
+      log(`Stream stopped: ${e.message}`);
+      setStatus("Disconnected");
+    }
+  } finally {
+    clearTimeout(fallbackTimer);
+    await disconnect();
+  }
+}
+
+async function disconnect() {
+  running = false;
+  const dev = device;
+  device = null;
+  setConnectedUI(false);
+  if (dev && dev.opened) {
+    try { await dev.selectAlternateInterface(1, 0); } catch (_) {}
+    try { await dev.releaseInterface(1); } catch (_) {}
+    try { await dev.releaseInterface(0); } catch (_) {}
+    try { await dev.close(); } catch (_) {}
+    log("Device closed");
+  }
+  if (statusEl.textContent === "Connecting...") setStatus("Idle");
+}
+
+btnConnect.addEventListener("click", async () => {
+  if (!navigator.usb) {
+    setStatus("WebUSB unavailable");
+    log("navigator.usb is undefined. Use Chrome/Chromium over HTTPS or http://localhost.");
+    logbox.style.display = "block";
+    return;
+  }
+  try {
+    const dev = await navigator.usb.requestDevice({ filters: KNOWN_DEVICES });
+    await startStream(dev);
+  } catch (e) {
+    if (e.name !== "NotFoundError") {
+      log(`Connect error: ${e.message}`);
+      setStatus(`Error: ${e.message}`);
+    }
+  }
+});
+
+btnDisconnect.addEventListener("click", disconnect);
+btnRotate.addEventListener("click", () => { angle = (angle + 90) % 360; applyTransform(); });
+btnMirror.addEventListener("click", () => { mirror *= -1; applyTransform(); });
+btnFS.addEventListener("click", () => {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+  else document.exitFullscreen();
+});
+btnLog.addEventListener("click", () => {
+  logbox.style.display = logbox.style.display === "block" ? "none" : "block";
+});
+btnSnap.addEventListener("click", () => {
+  if (!currentBlob) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(currentBlob);
+  a.download = "endoscope-" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+if (navigator.usb) {
+  navigator.usb.addEventListener("disconnect", (ev) => {
+    if (device && ev.device === device) {
+      log("Camera unplugged");
+      setStatus("Unplugged");
+      disconnect();
+    }
+  });
+}
+</script>
+</body>
+</html>
