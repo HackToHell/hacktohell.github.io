@@ -117,6 +117,7 @@ h1,h2{font-family:var(--display);font-weight:400;line-height:1.05}
 .named button{display:flex;align-items:center;gap:5px;min-height:44px;padding:0 12px 0 5px;border-radius:14px;background:rgba(255,243,217,.94);color:var(--ink);font-size:15px;font-weight:700}
 .named canvas{width:34px;height:34px}
 #charmInfo:empty{display:none}
+.ver{font-size:13px;opacity:.65;letter-spacing:.04em}
 .stars{display:block;margin-top:5px}
 .stars svg{width:22px;height:22px;margin:0 1px}
 .stars path{fill:rgba(42,20,32,.16)}
@@ -222,7 +223,7 @@ dialog h2{font-size:32px}
     <div id="card" role="status"><canvas></canvas><div><h2></h2><p></p></div></div>
     <div id="title" class="over"><h1>Pimkin</h1><p>Squish matching pairs, bounce off walls for Bank Shots, and keep the pile above the flags.</p>
       <p id="titleBest" hidden></p><button class="go" id="bPlay">Play</button><div class="row"><button class="go alt" id="bDaily">Daily run</button><button class="go alt blitz" id="bBlitz">2-Min Blitz</button><button class="go alt" id="bNew" hidden>Start over</button></div></div>
-    <div id="paused" class="over" hidden><h2>Paused</h2><div class="charms named"></div><p id="charmInfo"></p><p id="keys">Aim with the mouse or arrow keys. Click or press space to fire. X or right-click swaps (or cancels a power). Keys 1 to 6 use powers.</p><button class="go" id="bResume">Resume</button><button class="go alt" id="bGuide">What powers do</button><div class="row"><button class="go alt" id="bAlbum3">Album</button><button class="go alt" id="bMusic2">Music</button><button class="go alt" id="bMute2">Mute</button></div><button class="go alt" id="bRestart">Start over</button></div>
+    <div id="paused" class="over" hidden><h2>Paused</h2><div class="charms named"></div><p id="charmInfo"></p><p id="keys">Aim with the mouse or arrow keys. Click or press space to fire. X or right-click swaps (or cancels a power). Keys 1 to 6 use powers.</p><button class="go" id="bResume">Resume</button><button class="go alt" id="bGuide">What powers do</button><div class="row"><button class="go alt" id="bAlbum3">Album</button><button class="go alt" id="bMusic2">Music</button><button class="go alt" id="bMute2">Mute</button></div><button class="go alt" id="bRestart">Start over</button><span class="ver" id="ver"></span></div>
     <div id="end" class="over" hidden><canvas id="endFace" style="width:120px;height:120px"></canvas><h2 id="endTitle">The flags are down</h2><div class="big" id="endScore"></div><div id="endStats"></div><p id="endNote"></p><button class="go" id="bAgain">Play again</button><div class="row"><button class="go alt" id="bShare">Share</button><button class="go alt" id="bAlbum2">Album</button><button class="go alt" id="bHome">Title</button></div></div>
   </section>
   <section id="side" aria-label="Powers"><div id="powers"></div>
@@ -1691,8 +1692,10 @@ if(matchMedia('(pointer:coarse)').matches) text($('#keys'),'Drag to aim and let 
 $('#bCancel').onclick=e=>{ if(w.armed) w.arm(w.armed); e.target.blur(); }; $('#bGo').onclick=e=>{ if(w.armed==='twister') w.fire(); e.target.blur(); };
 $('#bGuide').onclick=()=>openGuide(POWERS.map(p=>p.id)); $('#bGot').onclick=()=>{ if(time-guideAt>.5) $('#guide').close(); };
 if(best||bestBlitz){ $('#titleBest').hidden=false; text($('#titleBest'),(best?'Best '+best.toLocaleString('en-US'):'')+(best&&bestBlitz?' · ':'')+(bestBlitz?'Blitz '+bestBlitz.toLocaleString('en-US'):'')); }
+const VERSION='v2.1';
+text($('#ver'),'Pimkin '+VERSION);
 buildPowers(); buildLadder(); demo(); resize(); hud(); requestAnimationFrame(loop);
-window.pimkin={get world(){return w}, get mode(){return mode}, start, openPick, share}; // handy in the console and for browser tests
+window.pimkin={version:VERSION, get world(){return w}, get mode(){return mode}, start, openPick, share}; // handy in the console and for browser tests
 }
 </script>
 </body>
