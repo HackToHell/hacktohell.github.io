@@ -150,6 +150,12 @@ dialog h2{font-size:32px}
 #album div{text-align:center;font-weight:500;font-size:15px}
 #album canvas{width:112px;height:112px}
 #album b{display:block;font:400 19px/1.1 var(--display)}
+#shareDlg{width:min(740px,calc(100vw - 24px));text-align:center}
+#shareImg{display:block;width:100%;aspect-ratio:1200/630;border-radius:18px;box-shadow:0 12px 30px rgba(20,5,0,.35);background:#0b2233}
+#shareHint{margin:12px 0 14px;font-size:15px;opacity:.85}
+#shareDlg .row{gap:10px}
+#shareDlg .go{font-size:19px;padding:13px 24px}
+#shareDlg .go.alt{font-size:16px;padding:12px 18px}
 .x{min-width:44px;min-height:46px;flex:none;white-space:nowrap;border-radius:14px;background:linear-gradient(#ffb159,#f27a10);box-shadow:0 1px 0 rgba(255,255,255,.55) inset,0 3px 0 #8f3f04;padding:3px 14px 0}
 
 @media(max-width:880px),(max-aspect-ratio:1/1){
@@ -226,6 +232,7 @@ dialog h2{font-size:32px}
 <dialog id="dailyDlg"><header><h2>Daily run</h2><button class="x" id="bDailyX">Close</button></header><p>Today everyone gets the same pimkins in the same order. Play as often as you like, your best score counts. There is a new one tomorrow.</p><div id="dstats"></div><button class="go" id="bDailyGo"></button></dialog>
 <dialog id="pick"><h2>Pick a charm</h2><p>It lasts for the rest of this run.</p><div id="plist"></div></dialog>
 <dialog id="guide"><header><h2></h2><button class="x" id="bGot">Got it</button></header><div id="glist"></div><p id="gnote">Powers drop in by parachute as you merge. You can hold three of each.</p></dialog>
+<dialog id="shareDlg"><header><h2>Share your run</h2><button class="x" id="bShareX">Close</button></header><img id="shareImg" alt="Pimkin run result card"><p id="shareHint">Paste straight into WhatsApp or Slack, or download the PNG.</p><div class="row"><button class="go" id="bShareCopy">Copy PNG</button><button class="go alt" id="bShareSave">Download PNG</button><button class="go alt" id="bShareTxt">Copy text</button></div></dialog>
 
 <script id="engine">
 /* ---------- Engine: rules and physics only, no DOM. tools/playtest.mjs runs this block headlessly. ---------- */
@@ -778,7 +785,7 @@ let best=store.get('best',0), bestBlitz=store.get('bestBlitz',0), met=store.get(
 let made=store.get('made',{});
 const STAR=[0,100,80,60,40,25,15,8,5,3,2,1], starsAt=(t,n)=>[1,4,12].filter(k=>n>=STAR[t]*k).length;
 let w=new World(Date.now()), mode='title', scale=1, parts=[], texts=[], bolts=[], shake=0, beam=null, recoil=0, flagY=LINE, pointer=[W/2,300], cards=[], cardT=0, time=0, lastSave=0;
-let swapAnim=null, heartT=0, blitzTick=0, feverFlash=0, skyThemeId=-1;
+let swapAnim=null, heartT=0, blitzTick=0, feverFlash=0, skyThemeId=-1, lastWasRecord=false, shareBlob=null, shareUrl=null;
 
 /* sound & adaptive cozy procedural music */
 let ac;
@@ -879,12 +886,219 @@ function dailyLabel(){
   text($('#bDaily'),daily.day===today()?'Daily: '+daily.best.toLocaleString('en-US'):'Daily run');
   text($('#bBlitz'),bestBlitz?'Blitz: '+bestBlitz.toLocaleString('en-US'):'2-Min Blitz');
 }
-async function share(){
+function shareText(){
   const d=w.daily, balls=['🟡','🩷','🩵','🟣','🟢','🔴','🟤','⚪','👾','🔵','🎃'], when=d?`${d%100} ${['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][Math.floor(d/100)%100-1]}`:'';
   const tag=w.blitzMode?' 2-Min Blitz':d?' daily, '+when:'';
   const extra=[]; if(w.stats.maxCombo>=3) extra.push(`${w.stats.maxCombo}× chain`); if(w.stats.banks) extra.push(`${w.stats.banks} bank${w.stats.banks>1?'s':''}`); if(w.stats.golds) extra.push(`${w.stats.golds} gold`);
-  const msg=`Pimkin${tag}\n${w.score.toLocaleString('en-US')} points, level ${w.level}${extra.length?' ('+extra.join(', ')+')':''}\n${balls.slice(0,w.top).join('')}\n${location.href.split(/[?#]/)[0]}`, b=$('#bShare');
-  try{ if(navigator.share&&matchMedia('(pointer:coarse)').matches) await navigator.share({text:msg}); else { await navigator.clipboard.writeText(msg); text(b,'Copied'); setTimeout(()=>text(b,'Share'),1600); } }catch(e){ if(e.name!=='AbortError'){ text(b,'Copy blocked'); setTimeout(()=>text(b,'Share'),1600); } }
+  const url=/localhost|127\.0\.0\.1|^file:/.test(location.href)?'https://about.hacktohell.org/pimkin/':location.href.split(/[?#]/)[0];
+  return `Pimkin${tag}\n${w.score.toLocaleString('en-US')} points · Level ${w.level}${extra.length?' · '+extra.join(', '):''}\n${balls.slice(0,w.top).join('')}\n${url}`;
+}
+function renderShareCard(){
+  const CW=1200, CH=630, cv=document.createElement('canvas'); cv.width=CW; cv.height=CH; const c=cv.getContext('2d');
+  const th=skyTheme();
+  const BGS=[
+    ['#091d2e','#134154','#2b5c64','#8b573b'],
+    ['#071026','#142b4e','#2c4d6b','#684e6f'],
+    ['#051524','#0c3248','#195a69','#2c5f72'],
+    ['#16091b','#341430','#6c2a37','#a6492a'],
+    ['#13082b','#2d155a','#5d2475','#9f3a5b'],
+  ][th]||['#091d2e','#134154','#2b5c64','#8b573b'];
+  c.fillStyle=lgrad(c,0,0,CW,CH,[[0,BGS[0]],[.42,BGS[1]],[.78,BGS[2]],[1,BGS[3]]]); c.fillRect(0,0,CW,CH);
+
+  // Subtle Speedtest-like telemetry grid glow + stars
+  c.save();
+  const P=CAST[w.top];
+  c.fillStyle=rgrad(c,935,305,20,935,305,360,[[0,`rgba(${hex(P.c).join()},.34)`],[.55,`rgba(${hex(P.c).join()},.1)`],[1,'rgba(0,0,0,0)']]);
+  c.fillRect(550,0,650,CH);
+  c.fillStyle=rgrad(c,240,180,10,240,180,340,[[0,'rgba(255,175,60,.16)'],[1,'rgba(255,175,60,0)']]);
+  c.fillRect(0,0,650,520);
+  for(let i=0;i<75;i++){
+    const sx=(i*173.7+29)%CW, sy=(i*89.3+17)%CH, sr=.8+(i%3)*.7;
+    c.globalAlpha=.16+(i%5)*.11; c.fillStyle='#fffbe8'; c.beginPath(); c.arc(sx,sy,sr,0,TAU); c.fill();
+  }
+  c.restore();
+
+  // Crisp outer carnival frame so the PNG pops on both light Slack & dark WhatsApp
+  c.save();
+  c.strokeStyle='rgba(255,214,130,.42)'; c.lineWidth=3;
+  c.beginPath(); c.roundRect(16,16,CW-32,CH-32,26); c.stroke();
+  c.restore();
+
+  // Header: Pimkin logo + Mode Pill + Record Ribbon + Host URL
+  c.save();
+  c.font='400 50px Chango,"Arial Black",sans-serif'; c.lineJoin='round'; c.lineWidth=11; c.strokeStyle=INK;
+  c.strokeText('Pimkin',54,84); c.fillStyle='#ff9a2e'; c.fillText('Pimkin',54,84);
+  const logoW=c.measureText('Pimkin').width;
+
+  const d=w.daily, when=d?`${d%100} ${['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'][Math.floor(d/100)%100-1]}`:'';
+  const modeLabel=w.blitzMode?'⚡ 2-MIN BLITZ':d?`DAILY · ${when}`:'CLASSIC RUN';
+  const badge=(x,y,label,bg,fg,stroke)=>{
+    c.font='800 18px Grandstander,"Trebuchet MS",sans-serif';
+    const tw=c.measureText(label).width, pw=tw+30, ph=36;
+    c.beginPath(); c.roundRect(x,y-25,pw,ph,18); c.fillStyle=bg; c.fill();
+    if(stroke){ c.lineWidth=2; c.strokeStyle=stroke; c.stroke(); }
+    c.fillStyle=fg; c.textBaseline='middle'; c.fillText(label,x+15,y-6); c.textBaseline='alphabetic';
+    return pw;
+  };
+  let bx=54+logoW+22;
+  bx+=badge(bx,74,modeLabel,w.blitzMode?'#ffcf3a':'rgba(255,243,217,.16)',w.blitzMode?INK:'#fff3d9','rgba(255,226,170,.45)')+12;
+  if(lastWasRecord) badge(bx,74,'★ NEW BEST','#ff8a1f',INK,'#ffe6a0');
+
+  const host=(!/localhost|127\.0\.0\.1|^file:/.test(location.href)?(location.host+location.pathname):'about.hacktohell.org/pimkin').replace(/\/$/,'');
+  c.textAlign='right'; c.font='700 20px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,243,217,.78)';
+  c.fillText(host,CW-54,76); c.textAlign='left';
+  c.restore();
+
+  // Subtle header divider
+  c.fillStyle='rgba(255,235,190,.16)'; c.fillRect(54,108,CW-108,2);
+
+  // LEFT COLUMN: Speedtest-style Hero Score + 6 Telemetry Tiles + Build Charms
+  c.save();
+  c.font='800 17px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,214,130,.85)';
+  c.fillText('FINAL SCORE',56,154);
+
+  const scoreStr=w.score.toLocaleString('en-US');
+  const scoreSz=scoreStr.length>7?82:96;
+  c.font=`800 ${scoreSz}px Grandstander,"Trebuchet MS",sans-serif`;
+  c.lineJoin='round'; c.lineWidth=10; c.strokeStyle='rgba(26,10,18,.75)';
+  c.strokeText(scoreStr,54,244); c.fillStyle='#fff6e0'; c.fillText(scoreStr,54,244);
+
+  const st=w.stats||{};
+  const mins=Math.floor(w.t/60), secs=String(Math.floor(w.t%60)).padStart(2,'0');
+  const tiles=[
+    {k:'LEVEL',       v:`Lv ${w.level}`,           col:'#ff8a1f'},
+    {k:'MAX CHAIN',   v:`${Math.max(1,st.maxCombo||1)}×`, col:'#2fcbc9'},
+    {k:'BEST STREAK', v:`${st.maxStreak||0}`,      col:'#ffcf24'},
+    {k:'BANK SHOTS',  v:`${st.banks||0}`,          col:'#7ce8ff'},
+    {k:'GOLDEN 3×',   v:`${st.golds||0}`,          col:'#ffe45e'},
+    {k:st.catches?'AIR CATCHES':'TIME', v:st.catches?`${st.catches}`:`${mins}:${secs}`, col:'#86efac'},
+  ];
+  tiles.forEach((t,i)=>{
+    const col=i%3, row=Math.floor(i/3), x=54+col*214, y=274+row*110, tw=198, th=94;
+    c.beginPath(); c.roundRect(x,y,tw,th,18); c.fillStyle='rgba(8,20,32,.62)'; c.fill();
+    c.lineWidth=1.5; c.strokeStyle='rgba(255,235,195,.18)'; c.stroke();
+    // Accent bar
+    c.fillStyle=t.col; c.beginPath(); c.roundRect(x+14,y+16,6,20,3); c.fill();
+    c.font='700 14px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,243,217,.72)';
+    c.fillText(t.k,x+28,y+31);
+    c.font='800 36px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='#fff6e0';
+    c.fillText(t.v,x+16,y+77);
+  });
+
+  // Bottom-left Charms Build bar
+  const owned=CHARMS.filter(ch=>w.has(ch.id)>0);
+  if(owned.length){
+    c.font='800 14px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,214,130,.85)';
+    c.fillText('CHARM BUILD',56,522);
+    owned.slice(0,9).forEach((ch,i)=>{
+      const cx=82+i*68, cy=560;
+      c.beginPath(); c.arc(cx,cy,26,0,TAU); c.fillStyle='rgba(255,243,217,.14)'; c.fill();
+      c.lineWidth=1.5; c.strokeStyle='rgba(255,226,170,.35)'; c.stroke();
+      c.save(); c.translate(cx,cy); drawCharm(c,ch.id,21); c.restore();
+      if(w.has(ch.id)>1){
+        c.beginPath(); c.roundRect(cx+10,cy-28,24,18,9); c.fillStyle='#ff8a1f'; c.fill();
+        c.font='800 12px Grandstander,sans-serif'; c.fillStyle=INK; c.textAlign='center'; c.fillText('×'+w.has(ch.id),cx+22,cy-15); c.textAlign='left';
+      }
+    });
+  } else {
+    c.beginPath(); c.roundRect(54,512,626,72,18); c.fillStyle='rgba(8,20,32,.46)'; c.fill();
+    c.font='700 18px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,243,217,.82)';
+    c.fillText(`Merges: ${st.merges||0}   ·   Shots: ${w.shots}   ·   Run time: ${mins}m ${secs}s`,76,554);
+  }
+  c.restore();
+
+  // RIGHT COLUMN: Speedtest Semicircular Tier Gauge + Biggest Pimkin + Evolution Strip
+  c.save();
+  const px=718, py=132, pw=428, ph=454, cx=px+pw/2, cy=322;
+  c.beginPath(); c.roundRect(px,py,pw,ph,28); c.fillStyle='rgba(8,20,32,.62)'; c.fill();
+  c.lineWidth=2; c.strokeStyle='rgba(255,226,170,.24)'; c.stroke();
+
+  c.textAlign='center';
+  c.font='800 15px Grandstander,"Trebuchet MS",sans-serif'; c.fillStyle='rgba(255,214,130,.85)';
+  c.fillText(`BIGGEST PIMKIN  ·  TIER ${w.top} / ${KING}`,cx,py+34);
+
+  // Speedtest dial arc (145° to 395°)
+  const a0=Math.PI*.8, a1=Math.PI*2.2, sweep=a1-a0, frac=Math.max(.08,Math.min(1,(w.top-1)/(KING-1))), aEnd=a0+sweep*frac, R=120;
+  c.lineCap='round';
+  c.strokeStyle='rgba(255,243,217,.14)'; c.lineWidth=14;
+  c.beginPath(); c.arc(cx,cy,R,a0,a1); c.stroke();
+  // Tick marks
+  for(let i=0;i<KING;i++){
+    const a=a0+sweep*(i/(KING-1)), on=i<w.top;
+    c.strokeStyle=on?'rgba(255,225,120,.85)':'rgba(255,243,217,.22)'; c.lineWidth=on?3:2;
+    c.beginPath(); c.moveTo(cx+Math.cos(a)*(R-15),cy+Math.sin(a)*(R-15)); c.lineTo(cx+Math.cos(a)*(R-8),cy+Math.sin(a)*(R-8)); c.stroke();
+  }
+  // Active glowing gradient arc
+  c.strokeStyle=lgrad(c,cx-R,cy,cx+R,cy,[[0,'#ffcf24'],[.55,'#ff8a1f'],[1,'#ff4a6e']]); c.lineWidth=14;
+  c.beginPath(); c.arc(cx,cy,R,a0,aEnd); c.stroke();
+  const tx=cx+Math.cos(aEnd)*R, ty=cy+Math.sin(aEnd)*R;
+  c.fillStyle='#fffbe8'; c.beginPath(); c.arc(tx,ty,9,0,TAU); c.fill();
+
+  // Giant showcase Pimkin inside the dial
+  c.save(); c.translate(cx,cy+8);
+  drawPimkin(c,w.top,74,{mood:'happy',gold:w.top>=10,time:1.2});
+  c.restore();
+
+  // Name & 2048-style value badge
+  c.font='400 32px Chango,"Arial Black",sans-serif'; c.lineJoin='round'; c.lineWidth=7; c.strokeStyle=INK;
+  c.strokeText(P.n,cx,468); c.fillStyle='#fff6e0'; c.fillText(P.n,cx,468);
+  const valStr=String(value(w.top));
+  c.font='800 17px Grandstander,sans-serif';
+  const vw=Math.max(56,c.measureText(valStr).width+26);
+  c.beginPath(); c.roundRect(cx-vw/2,480,vw,26,13); c.fillStyle=P.c; c.fill();
+  c.lineWidth=2; c.strokeStyle=INK; c.stroke();
+  c.fillStyle=INK; c.fillText(valStr,cx,499);
+
+  // Evolution progress strip of all 11 pimkins
+  for(let t=1;t<=KING;t++){
+    const ex=px+34+(t-1)*36, ey=548, metNow=t<=w.top;
+    c.save(); c.translate(ex,ey);
+    if(!metNow) c.globalAlpha=.24;
+    drawPimkin(c,t,metNow?14:12,{mood:t===w.top?'happy':null});
+    c.restore();
+  }
+  c.restore();
+  return cv;
+}
+function cardBlob(){ return new Promise(ok=>renderShareCard().toBlob(ok,'image/png')); }
+async function share(){
+  const bCopy=$('#bShareCopy'), hint=$('#shareHint');
+  shareBlob=await cardBlob();
+  if(shareUrl) URL.revokeObjectURL(shareUrl);
+  shareUrl=URL.createObjectURL(shareBlob);
+  $('#shareImg').src=shareUrl;
+  const canNativeFile=!!(navigator.canShare&&navigator.share&&navigator.canShare({files:[new File([shareBlob],'pimkin.png',{type:'image/png'})]}));
+  text(bCopy,canNativeFile?'Share PNG':'Copy PNG');
+  text(hint,canNativeFile?'Tap Share PNG to post straight to WhatsApp or Slack.':'Click Copy PNG, then paste straight into WhatsApp or Slack.');
+  $('#shareDlg').showModal();
+}
+async function shareCopyOrNative(){
+  const b=$('#bShareCopy'), hint=$('#shareHint');
+  if(!shareBlob) shareBlob=await cardBlob();
+  const file=new File([shareBlob],`pimkin-${w.score}.png`,{type:'image/png'});
+  if(navigator.canShare&&navigator.share&&navigator.canShare({files:[file]})){
+    try{ await navigator.share({files:[file],title:'Pimkin',text:shareText()}); text(hint,'Shared!'); return; }
+    catch(e){ if(e.name==='AbortError') return; }
+  }
+  try{
+    if(navigator.clipboard&&window.ClipboardItem){
+      await navigator.clipboard.write([new ClipboardItem({'image/png':shareBlob})]);
+      text(b,'Copied PNG!'); text(hint,'Copied! Press Ctrl+V / Cmd+V in Slack or WhatsApp.');
+      setTimeout(()=>text(b,'Copy PNG'),2200); return;
+    }
+  }catch{}
+  shareDownload();
+  text(hint,'Clipboard image blocked here — PNG downloaded instead!');
+}
+function shareDownload(){
+  if(!shareUrl) return;
+  const a=document.createElement('a'); a.href=shareUrl; a.download=`pimkin-${w.score}.png`; a.click();
+  text($('#shareHint'),'Saved pimkin-'+w.score+'.png — drop it into WhatsApp or Slack!');
+}
+async function shareCopyText(){
+  const b=$('#bShareTxt');
+  try{ await navigator.clipboard.writeText(shareText()); text(b,'Copied!'); setTimeout(()=>text(b,'Copy text'),1800); }
+  catch{ text(b,'Blocked'); setTimeout(()=>text(b,'Copy text'),1800); }
 }
 let intro=null, knows=store.get('knows',{});
 function buildLadder(){
@@ -997,6 +1211,7 @@ function gameOver(e={}){
   let rec=false;
   if(w.blitzMode){ rec=w.score>bestBlitz; if(rec){ bestBlitz=w.score; store.set('bestBlitz',bestBlitz); } }
   else { rec=w.score>best; if(rec){ best=w.score; store.set('best',best); } }
+  lastWasRecord=rec;
   text($('#endScore'),w.score.toLocaleString('en-US'));
   const st=w.stats, chips=[];
   if(st.maxCombo>=2) chips.push(`Max chain <b>${st.maxCombo}×</b>`);
@@ -1468,7 +1683,7 @@ const dailySave=()=>{ try{ return JSON.parse(store.get('runDaily',null)||'{}').d
 $('#bDaily').onclick=()=>{ const y=new Date(); y.setDate(y.getDate()-1); const yd=y.getFullYear()*10000+(y.getMonth()+1)*100+y.getDate(), f=n=>n.toLocaleString('en-US'), t=daily.day===today(), last=t?(daily.prevDay===yd?daily.prev:0):daily.day===yd?daily.best:0, rows=[];
   if(t) rows.push(['Your best today',f(daily.best)]); if(last) rows.push(['Yesterday',f(last)]); if(daily.run>1&&(t||daily.day===yd)) rows.push(['Days in a row',daily.run]);
   $('#dstats').innerHTML=rows.map(([a,b])=>`<div><span>${a}</span><b>${b}</b></div>`).join(''); text($('#bDailyGo'),dailySave()?'Continue today':t?'Play it again':"Play today's run"); $('#dailyDlg').showModal(); };
-$('#bDailyGo').onclick=()=>{ $('#dailyDlg').close(); if(!(dailySave()&&resume('runDaily'))) start(true,today()); }; $('#bDailyX').onclick=()=>$('#dailyDlg').close(); $('#bShare').onclick=share; dailyLabel(); $('#bResume').onclick=()=>pause(false); $('#bPause').onclick=e=>{ pause(mode==='play'); e.target.blur(); };
+$('#bDailyGo').onclick=()=>{ $('#dailyDlg').close(); if(!(dailySave()&&resume('runDaily'))) start(true,today()); }; $('#bDailyX').onclick=()=>$('#dailyDlg').close(); $('#bShare').onclick=share; $('#bShareX').onclick=()=>$('#shareDlg').close(); $('#bShareCopy').onclick=shareCopyOrNative; $('#bShareSave').onclick=shareDownload; $('#bShareTxt').onclick=shareCopyText; dailyLabel(); $('#bResume').onclick=()=>pause(false); $('#bPause').onclick=e=>{ pause(mode==='play'); e.target.blur(); };
 $('#bMute').onclick=e=>{ toggleMute(); e.target.blur(); }; $('#bMusic').onclick=e=>{ toggleMusic(); e.target.blur(); };
 $('#bAlbum').onclick=$('#bAlbum2').onclick=$('#bAlbum3').onclick=$('#ladder').onclick=openAlbum; $('#bClose').onclick=()=>$('#dlg').close();
 muteLabel(); musicLabel(); $('#bMute2').onclick=toggleMute; $('#bMusic2').onclick=toggleMusic;
@@ -1477,7 +1692,7 @@ $('#bCancel').onclick=e=>{ if(w.armed) w.arm(w.armed); e.target.blur(); }; $('#b
 $('#bGuide').onclick=()=>openGuide(POWERS.map(p=>p.id)); $('#bGot').onclick=()=>{ if(time-guideAt>.5) $('#guide').close(); };
 if(best||bestBlitz){ $('#titleBest').hidden=false; text($('#titleBest'),(best?'Best '+best.toLocaleString('en-US'):'')+(best&&bestBlitz?' · ':'')+(bestBlitz?'Blitz '+bestBlitz.toLocaleString('en-US'):'')); }
 buildPowers(); buildLadder(); demo(); resize(); hud(); requestAnimationFrame(loop);
-window.pimkin={get world(){return w}, get mode(){return mode}, start, openPick}; // handy in the console and for browser tests
+window.pimkin={get world(){return w}, get mode(){return mode}, start, openPick, share}; // handy in the console and for browser tests
 }
 </script>
 </body>
