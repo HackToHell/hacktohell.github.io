@@ -1,0 +1,27 @@
+{
+  "id": "/pimkin/",
+  "name": "Pimkin",
+  "short_name": "Pimkin",
+  "description": "Squish matching balloon critters at the night fair.",
+  "lang": "en",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "portrait",
+  "background_color": "#1c2a52",
+  "theme_color": "#5e2140",
+  "categories": ["games"],
+  "icons": [
+    {"src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "./icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ],
+  "screenshots": [
+    {"src": "./shots/play.png", "sizes": "1080x2160", "type": "image/png", "form_factor": "narrow", "label": "A run at the night fair"},
+    {"src": "./shots/title.png", "sizes": "1080x2160", "type": "image/png", "form_factor": "narrow", "label": "The title screen"}
+  ],
+  "shortcuts": [
+    {"name": "Daily run", "url": "./?go=daily", "icons": [{"src": "./icons/icon-192.png", "sizes": "192x192"}]}
+  ]
+}
