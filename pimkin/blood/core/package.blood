@@ -1,0 +1,4 @@
+Package {
+    name: "pimkin_core"
+    version: "3.1.0"
+}

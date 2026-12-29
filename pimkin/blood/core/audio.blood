@@ -1,0 +1,398 @@
+// Physically-modeled procedural audio synthesis and fairground waltz sequencer in Blood.
+// Mirrors src/sound.js: generates all 13 PCM waveforms in WASM memory at 44100 Hz.
+
+pub const SR: f64 = 44100.0
+pub const SR_U32: u32 = 44100u32
+
+pub const SND_POP: i32 = 0
+pub const SND_SQUISH: i32 = 1
+pub const SND_SQUEAK: i32 = 2
+pub const SND_THUD: i32 = 3
+pub const SND_KNOCK: i32 = 4
+pub const SND_CANNON: i32 = 5
+pub const SND_PLUCK: i32 = 6
+pub const SND_BELL: i32 = 7
+pub const SND_ORGAN: i32 = 8
+pub const SND_WHOOSH: i32 = 9
+pub const SND_BOOM: i32 = 10
+pub const SND_ZAP: i32 = 11
+pub const SND_TICK: i32 = 12
+pub const NUM_SOUNDS: i32 = 13
+
+@derive(Copy)
+struct Lcg {
+    seed: i64
+}
+
+fn Lcg.next(mut g: Lcg) -> f64 {
+    g.seed = (g.seed * 16807i64) % 2_147_483_647i64
+    g.seed.to_f64() / 1_073_741_823.5 - 1.0
+}
+
+@derive(Copy)
+struct Reson {
+    r: f64
+    a: f64
+    b: f64
+    y1: f64
+    y2: f64
+}
+
+fn reson_new(freq: f64, q: f64) -> Reson {
+    let w = std.f64.TAU * freq / SR
+    let r = std.f64.exp(-w / (2.0 * q))
+    let a = 2.0 * r * std.f64.cos(w)
+    let b = -(r * r)
+    Reson { r, a, b, y1: 0.0, y2: 0.0 }
+}
+
+fn Reson.step(mut flt: Reson, x: f64) -> f64 {
+    let y = x * (1.0 - flt.r) + flt.a * flt.y1 + flt.b * flt.y2
+    flt.y2 = flt.y1
+    flt.y1 = y
+    y
+}
+
+fn normalize_and_fade(mut d: Vec<f32>) {
+    let n = d.len()
+    let m: f64 = 0.0
+    for i in 0..n {
+        let av = std.f64.abs(d[i].to_f64())
+        if av > m { m = av }
+    }
+    let scale = 0.9 / (if m == 0.0 { 1.0 } else { m })
+    for i in 0..n {
+        let rem = (n - i).to_f64() / 400.0
+        let tail = if rem < 1.0 { rem } else { 1.0 }
+        d[i] = (d[i].to_f64() * scale * tail).to_f32()
+    }
+}
+
+pub fn synth_all() -> Vec<Vec<f32>> {
+    let g = Lcg { seed: 9i64 }
+    let out: Vec<Vec<f32>> = Vec.with_capacity(13)
+
+    // 0: pop (0.16s)
+    {
+        let n = (SR * 0.16).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let a = reson_new(900.0, 2.0)
+        let b = reson_new(2300.0, 3.0)
+        let p = 0.0
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            let x = g.next() * std.f64.exp(-t * 160.0)
+            p += std.f64.TAU * (95.0 + 260.0 * std.f64.exp(-t * 70.0)) / SR
+            d[i] = (a.step(x) * 5.0 + b.step(x) * 4.0 + x * 0.5 + std.f64.sin(p) * std.f64.exp(-t * 34.0) * 0.9).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 1: squish (0.24s)
+    {
+        let n = (SR * 0.24).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let a = reson_new(760.0, 5.0)
+        let b = reson_new(1500.0, 7.0)
+        let c = reson_new(2700.0, 8.0)
+        let p = 0.0
+        let q = 0.0
+        let j = 1.0
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            let k = t / 0.24
+            let f = 230.0 + 330.0 * k * k + 60.0 * std.f64.sin(k * 9.0)
+            p += f / SR
+            if p > 1.0 {
+                p -= 1.0
+                j = 0.75 + 0.25 * std.f64.abs(g.next())
+            }
+            let clamped = if k * 1.05 < 1.0 { k * 1.05 } else { 1.0 }
+            let env = std.f64.pow(std.f64.sin(std.f64.PI * clamped), 0.6)
+            let x = (if p < 0.12 { j } else { -0.12 }) * env
+            q += std.f64.TAU * (150.0 + 190.0 * k) / SR
+            d[i] = (a.step(x) * 3.0 + b.step(x) * 2.2 + c.step(x) * 0.9 + std.f64.sin(q) * std.f64.exp(-t * 16.0) * 0.55).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 2: squeak (0.11s)
+    {
+        let n = (SR * 0.11).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let a = reson_new(1250.0, 8.0)
+        let b = reson_new(2500.0, 10.0)
+        let p = 0.0
+        for i in 0..n {
+            let k = i.to_f64() / n.to_f64()
+            p += (520.0 + 380.0 * std.f64.sin(k * 2.6)) / SR
+            if p > 1.0 { p -= 1.0 }
+            let x = (if p < 0.16 { 1.0 } else { -0.18 }) * std.f64.sin(std.f64.PI * k)
+            d[i] = (a.step(x) * 3.0 + b.step(x) * 2.0 + g.next() * 0.015).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 3: thud (0.18s)
+    {
+        let n = (SR * 0.18).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let a = reson_new(210.0, 1.5)
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            d[i] = (a.step(g.next() * std.f64.exp(-t * 70.0)) * 9.0 + std.f64.sin(std.f64.TAU * 88.0 * t) * std.f64.exp(-t * 30.0)).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 4: knock (0.20s)
+    {
+        let n = (SR * 0.20).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            let v = std.f64.sin(std.f64.TAU * 412.0 * t) * std.f64.exp(-t * 38.0)
+                + 0.6 * std.f64.sin(std.f64.TAU * 1010.0 * t) * std.f64.exp(-t * 60.0)
+                + 0.35 * std.f64.sin(std.f64.TAU * 1730.0 * t) * std.f64.exp(-t * 85.0)
+                + g.next() * 0.4 * std.f64.exp(-t * 420.0)
+            d[i] = v.to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 5: cannon (0.42s)
+    {
+        let n = (SR * 0.42).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let a = reson_new(420.0, 1.1)
+        let b = reson_new(1500.0, 1.4)
+        let p = 0.0
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            p += std.f64.TAU * (52.0 + 170.0 * std.f64.exp(-t * 42.0)) / SR
+            let v = std.f64.sin(p) * std.f64.exp(-t * 13.0)
+                + a.step(g.next()) * 3.4 * std.f64.exp(-t * 19.0)
+                + b.step(g.next()) * 1.5 * std.f64.exp(-t * 30.0)
+            d[i] = v.to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 6: pluck (1.3s Karplus-Strong)
+    {
+        let n = (SR * 1.3).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let dl = std.f64.round(SR / 261.63).to_u64()
+        let z = Vec.filled(dl, 0.0f32)
+        let s = 0.0
+        for i in 0..dl {
+            s += (g.next() - s) * 0.45
+            z[i] = s.to_f32()
+        }
+        let k: u64 = 0
+        for i in 0..n {
+            let x = z[k]
+            let y = z[(k + 1) % dl]
+            z[k] = ((x.to_f64() + y.to_f64()) * 0.4982).to_f32()
+            d[i] = x
+            k = (k + 1) % dl
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 7: bell (1.5s)
+    {
+        let n = (SR * 1.5).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            let v = std.f64.sin(std.f64.TAU * 523.25 * 1.0 * t) * 1.0 * std.f64.exp(-t * 3.4)
+                + std.f64.sin(std.f64.TAU * 523.25 * 2.76 * t) * 0.42 * std.f64.exp(-t * 6.0)
+                + std.f64.sin(std.f64.TAU * 523.25 * 5.4 * t) * 0.2 * std.f64.exp(-t * 11.0)
+                + std.f64.sin(std.f64.TAU * 523.25 * 8.9 * t) * 0.08 * std.f64.exp(-t * 18.0)
+                + g.next() * 0.1 * std.f64.exp(-t * 500.0)
+            d[i] = v.to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 8: organ (0.5s)
+    {
+        let n = (SR * 0.5).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            let e1 = if t * 40.0 < 1.0 { t * 40.0 } else { 1.0 }
+            let e2 = if (0.5 - t) * 9.0 < 1.0 { (0.5 - t) * 9.0 } else { 1.0 }
+            let e = e1 * e2
+            let v = 1.0 + 0.004 * std.f64.sin(t * 36.0)
+            let sum = std.f64.sin(std.f64.TAU * 261.63 * 1.0 * t * v) * 1.0
+                + std.f64.sin(std.f64.TAU * 261.63 * 2.0 * t * v) * 0.55
+                + std.f64.sin(std.f64.TAU * 261.63 * 3.0 * t * v) * 0.3
+                + std.f64.sin(std.f64.TAU * 261.63 * 4.0 * t * v) * 0.28
+                + std.f64.sin(std.f64.TAU * 261.63 * 6.0 * t * v) * 0.12
+            d[i] = (sum * e).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 9: whoosh (1.9s)
+    {
+        let n = (SR * 1.9).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let y = 0.0
+        let z = 0.0
+        for i in 0..n {
+            let k = i.to_f64() / n.to_f64()
+            let sk = std.f64.sin(std.f64.PI * k)
+            let f = 0.02 + 0.1 * sk * (1.0 + 0.3 * std.f64.sin(k * 30.0))
+            y += (g.next() - y) * f
+            z += (y - z) * f * 0.4
+            d[i] = ((y - z) * std.f64.pow(sk, 1.4)).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 10: boom (0.8s)
+    {
+        let n = (SR * 0.8).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let y = 0.0
+        let p = 0.0
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            y += (g.next() - y) * (0.34 * std.f64.exp(-t * 9.0) + 0.015)
+            p += std.f64.TAU * (38.0 + 90.0 * std.f64.exp(-t * 18.0)) / SR
+            d[i] = (y * 2.6 * std.f64.exp(-t * 6.0) + std.f64.sin(p) * std.f64.exp(-t * 7.0)).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 11: zap (0.24s)
+    {
+        let n = (SR * 0.24).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        let p = 0.0
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            p += (1500.0 * std.f64.exp(-t * 12.0) + 120.0) / SR
+            if p > 1.0 { p -= 1.0 }
+            d[i] = ((p - 0.5) * (0.6 + 0.4 * g.next()) * std.f64.exp(-t * 17.0) + g.next() * 0.4 * std.f64.exp(-t * 50.0)).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    // 12: tick (0.05s)
+    {
+        let n = (SR * 0.05).to_u64()
+        let d = Vec.filled(n, 0.0f32)
+        for i in 0..n {
+            let t = i.to_f64() / SR
+            d[i] = ((std.f64.sin(std.f64.TAU * 1900.0 * t) + g.next() * 0.5) * std.f64.exp(-t * 160.0)).to_f32()
+        }
+        normalize_and_fade(mut d)
+        out.push(move d)
+    }
+
+    out
+}
+
+pub fn scale_step(i: i32) -> i32 {
+    let q = if i >= 0 { i / 5 } else { (i - 4) / 5 }
+    let r = ((i % 5) + 5) % 5
+    let s = match r {
+        0 => 0
+        1 => 2
+        2 => 4
+        3 => 7
+        _ => 9
+    }
+    12 * q + s
+}
+
+pub fn semis(n: i32) -> f64 {
+    std.f64.pow(2.0, n.to_f64() / 12.0)
+}
+
+pub fn c4_offset(snd_id: i32) -> i32 {
+    if snd_id == SND_BELL { 12 } else { 0 }
+}
+
+pub fn chord_note(bar: i32, idx: i32) -> i32 {
+    match bar {
+        0 => match idx { 0 => 0, 1 => 4, _ => 7 }
+        1 => match idx { 0 => 0, 1 => 4, _ => 7 }
+        2 => match idx { 0 => -5, 1 => -1, _ => 2 }
+        3 => match idx { 0 => -5, 1 => -1, _ => 2 }
+        4 => match idx { 0 => -5, 1 => -1, _ => 2 }
+        5 => match idx { 0 => -5, 1 => -1, _ => 2 }
+        6 => match idx { 0 => 0, 1 => 4, _ => 7 }
+        7 => match idx { 0 => 0, 1 => 4, _ => 7 }
+        8 => match idx { 0 => 0, 1 => 4, _ => 7 }
+        9 => match idx { 0 => -3, 1 => 0, _ => 4 }
+        10 => match idx { 0 => -7, 1 => -3, _ => 0 }
+        11 => match idx { 0 => -7, 1 => -3, _ => 0 }
+        12 => match idx { 0 => -10, 1 => -7, _ => -3 }
+        13 => match idx { 0 => -5, 1 => -1, _ => 2 }
+        _ => match idx { 0 => 0, 1 => 4, _ => 7 }
+    }
+}
+
+// Returns -999 for rests
+pub fn tune_note(step_idx: i32) -> i32 {
+    match step_idx {
+        0 => 7, 2 => 9, 3 => 7, 4 => 4
+        6 => 5, 8 => 7, 9 => 5, 10 => 2
+        12 => 2, 14 => 4, 15 => 5, 16 => 7, 17 => 9
+        18 => 7, 21 => 4
+        24 => 7, 26 => 9, 27 => 12, 29 => 11
+        30 => 9, 33 => 5, 34 => 7, 35 => 9
+        36 => 11, 38 => 9, 39 => 7, 41 => 5
+        42 => 4, 43 => 2, 44 => 4, 45 => 0
+        _ => -999
+    }
+}
+
+@derive(Copy)
+pub struct SoundState {
+    pub on: bool
+    pub extra: bool
+    pub music: bool
+    pub vol: f64
+    pub beat: i32
+    pub next_t: f64
+}
+
+pub fn sound_state_new() -> SoundState {
+    SoundState { on: true, extra: false, music: false, vol: 0.6, beat: 0, next_t: 0.0 }
+}
+
+test "audio synthesis builds all 13 normalized buffers" {
+    let bufs = synth_all()
+    assert(bufs.len() == 13)
+    for i in 0..bufs.len() {
+        assert(bufs[i].len() > 1000)
+        let peak = 0.0
+        for j in 0..bufs[i].len() {
+            let av = std.f64.abs(bufs[i][j].to_f64())
+            if av > peak { peak = av }
+        }
+        assert(peak > 0.1 && peak <= 1.0)
+    }
+    assert(scale_step(0) == 0)
+    assert(scale_step(5) == 12)
+    assert(tune_note(0) == 7)
+    assert(tune_note(1) == -999)
+}

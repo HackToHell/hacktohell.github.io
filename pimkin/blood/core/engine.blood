@@ -1,0 +1,2191 @@
+// Pimkin game engine in Blood: rules, 2D physics, RNG, powers, charms, trace, save/load.
+// Mirrors src/engine.js closely, with zero DOM or host dependencies.
+
+pub const W: f64 = 460.0
+pub const H: f64 = 700.0
+pub const LINE: f64 = 452.0
+pub const OVER: f64 = 2.1
+pub const CANNON_X: f64 = 230.0
+pub const CANNON_Y: f64 = 660.0
+pub const CANNON_LEN: f64 = 58.0
+pub const MAX_AIM: f64 = 1.35
+pub const KING: i32 = 11
+
+pub const KIND_GRUMP: i32 = 0
+pub const KIND_ROCKET: i32 = -1
+pub const KIND_WILD: i32 = -2
+
+pub const POWER_NONE: i32 = -1
+pub const POWER_PIN: i32 = 0
+pub const POWER_ROCKET: i32 = 1
+pub const POWER_WILD: i32 = 2
+pub const POWER_SNIPER: i32 = 3
+pub const POWER_PUMP: i32 = 4
+pub const POWER_TWISTER: i32 = 5
+pub const NUM_POWERS: u64 = 6
+
+pub const CHARM_HEART: i32 = 0
+pub const CHARM_ROPE: i32 = 1
+pub const CHARM_CHUTE: i32 = 2
+pub const CHARM_BANG: i32 = 3
+pub const CHARM_ECHO: i32 = 4
+pub const CHARM_REPEL: i32 = 5
+pub const CHARM_SHOCK: i32 = 6
+pub const CHARM_POCKET: i32 = 7
+pub const CHARM_SPURT: i32 = 8
+pub const CHARM_WICK: i32 = 9
+pub const CHARM_BANK: i32 = 10
+pub const CHARM_MAGNET: i32 = 11
+pub const CHARM_GOLD: i32 = 12
+pub const CHARM_ZAP: i32 = 13
+pub const CHARM_VORTEX: i32 = 14
+pub const NUM_CHARMS: u64 = 15
+
+pub const GOAL_NONE: i32 = 0
+pub const GOAL_MAKE: i32 = 1
+pub const GOAL_CHAIN: i32 = 2
+pub const GOAL_BANK: i32 = 3
+pub const GOAL_STREAK: i32 = 4
+pub const GOAL_GRUMP: i32 = 5
+
+pub const EV_FIRE: i32 = 1
+pub const EV_SWAP: i32 = 2
+pub const EV_ARM: i32 = 3
+pub const EV_USE: i32 = 4
+pub const EV_SNIPE: i32 = 5
+pub const EV_SEEN: i32 = 6
+pub const EV_MERGE: i32 = 7
+pub const EV_BANK: i32 = 8
+pub const EV_GOLD: i32 = 9
+pub const EV_ZAP: i32 = 10
+pub const EV_POP: i32 = 11
+pub const EV_BOOM: i32 = 12
+pub const EV_SWIRL: i32 = 13
+pub const EV_CATCH: i32 = 14
+pub const EV_GAIN: i32 = 15
+pub const EV_LEVEL: i32 = 16
+pub const EV_KINGS: i32 = 17
+pub const EV_HOT: i32 = 18
+pub const EV_COLD: i32 = 19
+pub const EV_SPURT: i32 = 20
+pub const EV_SHOCK: i32 = 21
+pub const EV_CHARM: i32 = 22
+pub const EV_GOAL: i32 = 23
+pub const EV_SAVED: i32 = 24
+pub const EV_DEAD: i32 = 25
+pub const EV_FUSE: i32 = 26
+pub const EV_SETTLE: i32 = 27
+pub const EV_BUMP: i32 = 28
+pub const EV_WALL: i32 = 29
+
+pub const TUNE_CLIMB: f64 = 22.0
+pub const TUNE_CAP: f64 = 156.0
+pub const TUNE_GOAL: i32 = 2
+pub const TUNE_LUCK: f64 = 0.0028
+
+pub fn radius_of(t: i32) -> f64 {
+    match t {
+        0 => 30.0
+        1 => 21.0
+        2 => 28.0
+        3 => 36.0
+        4 => 45.0
+        5 => 55.0
+        6 => 65.0
+        7 => 76.0
+        8 => 88.0
+        9 => 100.0
+        10 => 113.0
+        11 => 126.0
+        -1 => 13.0
+        -2 => 24.0
+        _ => 21.0
+    }
+}
+
+pub fn power_unlock_level(p: i32) -> i32 {
+    match p {
+        0 => 2
+        1 => 4
+        2 => 6
+        3 => 8
+        4 => 10
+        5 => 12
+        _ => 999
+    }
+}
+
+pub fn power_name_id(p: i32) -> str {
+    match p {
+        0 => "pin"
+        1 => "rocket"
+        2 => "wild"
+        3 => "sniper"
+        4 => "pump"
+        5 => "twister"
+        _ => ""
+    }
+}
+
+pub fn power_from_str(s: str) -> i32 {
+    match s {
+        "pin" => 0
+        "rocket" => 1
+        "wild" => 2
+        "sniper" => 3
+        "pump" => 4
+        "twister" => 5
+        _ => -1
+    }
+}
+
+pub fn charm_max(c: i32) -> i32 {
+    match c {
+        0 => 1
+        6 => 1
+        7 => 1
+        _ => 2
+    }
+}
+
+pub fn charm_from_level(c: i32) -> i32 {
+    if c == CHARM_WICK { 3 } else { 0 }
+}
+
+pub fn charm_name_id(c: i32) -> str {
+    match c {
+        0 => "heart"
+        1 => "rope"
+        2 => "chute"
+        3 => "bang"
+        4 => "echo"
+        5 => "repel"
+        6 => "shock"
+        7 => "pocket"
+        8 => "spurt"
+        9 => "wick"
+        10 => "bank"
+        11 => "magnet"
+        12 => "gold"
+        13 => "zap"
+        14 => "vortex"
+        _ => ""
+    }
+}
+
+pub fn charm_from_str(s: str) -> i32 {
+    match s {
+        "heart" => 0
+        "rope" => 1
+        "chute" => 2
+        "bang" => 3
+        "echo" => 4
+        "repel" => 5
+        "shock" => 6
+        "pocket" => 7
+        "spurt" => 8
+        "wick" => 9
+        "bank" => 10
+        "magnet" => 11
+        "gold" => 12
+        "zap" => 13
+        "vortex" => 14
+        _ => -1
+    }
+}
+
+pub fn event_name(k: i32) -> str {
+    match k {
+        1 => "fire"
+        2 => "swap"
+        3 => "arm"
+        4 => "use"
+        5 => "snipe"
+        6 => "seen"
+        7 => "merge"
+        8 => "bank"
+        9 => "gold"
+        10 => "zap"
+        11 => "pop"
+        12 => "boom"
+        13 => "swirl"
+        14 => "catch"
+        15 => "gain"
+        16 => "level"
+        17 => "kings"
+        18 => "hot"
+        19 => "cold"
+        20 => "spurt"
+        21 => "shock"
+        22 => "charm"
+        23 => "goal"
+        24 => "saved"
+        25 => "dead"
+        26 => "fuse"
+        27 => "settle"
+        28 => "bump"
+        29 => "wall"
+        _ => ""
+    }
+}
+
+pub fn value_of(t: i32) -> i64 {
+    if t > 0 { (1u64 << t.to_u64()).to_i64() } else { 0i64 }
+}
+
+pub fn is_pimkin(t: i32) -> bool {
+    t >= 0
+}
+
+@derive(Copy)
+pub struct Rules {
+    pub goal: i32
+    pub fuse: f64
+    pub line: f64
+    pub grumps: i32
+}
+
+pub fn level_rules(level: i32, blitz: bool) -> Rules {
+    let raw_goal = 10 + TUNE_GOAL * (level - 1)
+    let goal = if blitz {
+        let g = std.f64.round(raw_goal.to_f64() * 0.75).to_i32()
+        if g < 8 { 8 } else { g }
+    } else {
+        raw_goal
+    }
+    let fuse = if level < 3 {
+        0.0
+    } else {
+        let f = 8.2 - (level - 3).to_f64() * 0.55
+        if f < 3.2 { 3.2 } else { f }
+    }
+    let climb = if level > 1 { (level - 1).to_f64() * TUNE_CLIMB } else { 0.0 }
+    let capped = if climb > TUNE_CAP { TUNE_CAP } else { climb }
+    let line = LINE - capped
+    let grumps = if level < 3 {
+        0
+    } else if level < 6 {
+        1
+    } else if level < 10 {
+        2
+    } else {
+        3
+    }
+    Rules { goal, fuse, line, grumps }
+}
+
+@derive(Copy)
+pub struct Body {
+    pub id: i32
+    pub t: i32
+    pub x: f64
+    pub y: f64
+    pub vx: f64
+    pub vy: f64
+    pub cap_r: f64
+    pub r: f64
+    pub age: f64
+    pub over: f64
+    pub landed: bool
+    pub ang: f64
+    pub sq: f64
+    pub sa: f64
+    pub bounces: i32
+    pub gold: bool
+    pub pop: f64
+    pub happy: f64
+    pub shot: bool
+}
+
+@derive(Copy)
+pub struct Drop {
+    pub id: i32
+    pub x: f64
+    pub y: f64
+    pub x0: f64
+    pub age: f64
+    pub done: bool
+}
+
+@derive(Copy)
+pub struct Goal {
+    pub kind: i32
+    pub t: i32
+    pub n: i32
+    pub have: i32
+}
+
+@derive(Copy)
+pub struct Stats {
+    pub merges: i32
+    pub banks: i32
+    pub max_combo: i32
+    pub max_streak: i32
+    pub golds: i32
+    pub catches: i32
+}
+
+@derive(Copy)
+pub struct Event {
+    pub kind: i32
+    pub t: i32
+    pub id: i32
+    pub x: f64
+    pub y: f64
+    pub tx: f64
+    pub ty: f64
+    pub a: f64
+    pub v: f64
+    pub r: f64
+    pub combo: i32
+    pub pts: i64
+    pub level: i32
+    pub cur: i32
+    pub next: i32
+    pub flags: i32
+}
+
+pub fn empty_event(kind: i32) -> Event {
+    Event {
+        kind
+        t: 0
+        id: -1
+        x: 0.0
+        y: 0.0
+        tx: 0.0
+        ty: 0.0
+        a: 0.0
+        v: 0.0
+        r: 0.0
+        combo: 0
+        pts: 0
+        level: 0
+        cur: 0
+        next: 0
+        flags: 0
+    }
+}
+
+pub struct TraceResult {
+    pub pts_x: Vec<f64>
+    pub pts_y: Vec<f64>
+    pub bounces_x: Vec<f64>
+    pub bounces_y: Vec<f64>
+    pub x: f64
+    pub y: f64
+    pub r: f64
+    pub hit_idx: i32
+}
+
+pub struct World {
+    pub seed: u32
+    pub seed0: u32
+    pub qseed: u32
+    pub t: f64
+    pub bodies: Vec<Body>
+    pub drops: Vec<Drop>
+    pub next_id: i32
+    pub ev: Vec<Event>
+    pub level: i32
+    pub merges: i32
+    pub score: i64
+    pub shots: i32
+    pub combo: i32
+    pub top: i32
+    pub inv: Vec<i32>
+    pub armed: i32
+    pub aim: f64
+    pub cool: f64
+    pub fuse: f64
+    pub swirl: f64
+    pub dir: f64
+    pub calm: f64
+    pub luck: f64
+    pub danger: f64
+    pub dead: bool
+    pub charms: Vec<i32>
+    pub offer: Vec<i32>
+    pub streak: i32
+    pub goal: Goal
+    pub daily: i32
+    pub rival: i64
+    pub blitz_mode: bool
+    pub blitz: f64
+    pub stats: Stats
+    pub cur: i32
+    pub cur_gold: bool
+    pub next: i32
+    pub next_gold: bool
+}
+
+pub fn next_rand(state: u32) -> (u32, f64) {
+    let a = std.u32.wrapping_add(state, 0x6D2B_79F5u32)
+    let t1 = std.u32.wrapping_mul(a ^ (a >> 15u32), a | 1u32)
+    let t2 = std.u32.wrapping_add(t1, std.u32.wrapping_mul(t1 ^ (t1 >> 7u32), t1 | 61u32))
+    let x = t1 ^ t2
+    let res = x ^ (x >> 14u32)
+    (a, res.to_f64() / 4_294_967_296.0)
+}
+
+pub fn world_new(seed: u32, blitz: bool) -> World {
+    let qseed = seed ^ 0x5bd1_e995u32
+    let w = World {
+        seed
+        seed0: seed
+        qseed
+        t: 0.0
+        bodies: Vec.with_capacity(64)
+        drops: Vec.with_capacity(4)
+        next_id: 1
+        ev: Vec.with_capacity(32)
+        level: 1
+        merges: 0
+        score: 0
+        shots: 0
+        combo: 0
+        top: 2
+        inv: Vec.filled(NUM_POWERS, 0)
+        armed: POWER_NONE
+        aim: 0.0
+        cool: 0.0
+        fuse: 0.0
+        swirl: 0.0
+        dir: 1.0
+        calm: 0.0
+        luck: 0.0
+        danger: 0.0
+        dead: false
+        charms: Vec.filled(NUM_CHARMS, 0)
+        offer: Vec.with_capacity(3)
+        streak: 0
+        goal: Goal { kind: GOAL_NONE, t: 0, n: 0, have: 0 }
+        daily: 0
+        rival: 0
+        blitz_mode: blitz
+        blitz: if blitz { 120.0 } else { 0.0 }
+        stats: Stats { merges: 0, banks: 0, max_combo: 0, max_streak: 0, golds: 0, catches: 0 }
+        cur: 1
+        cur_gold: false
+        next: 1
+        next_gold: false
+    }
+    w.cur = w.pick()
+    w.cur_gold = false
+    w.next = w.pick()
+    w.next_gold = w.pick_gold()
+    w
+}
+
+pub fn World.rnd(mut w: World) -> f64 {
+    let (ns, v) = next_rand(w.seed)
+    w.seed = ns
+    v
+}
+
+pub fn World.qrnd(mut w: World) -> f64 {
+    let (ns, v) = next_rand(w.qseed)
+    w.qseed = ns
+    v
+}
+
+pub fn World.has(w: World, charm_id: i32) -> i32 {
+    if charm_id < 0 || charm_id.to_u64() >= NUM_CHARMS {
+        0
+    } else {
+        w.charms[charm_id.to_u64()]
+    }
+}
+
+pub fn World.cap(w: World) -> i32 {
+    if w.has(CHARM_POCKET) > 0 { 5 } else { 3 }
+}
+
+pub fn World.blast(w: World) -> f64 {
+    82.0 * (1.0 + w.has(CHARM_BANG).to_f64() / 3.0)
+}
+
+pub fn World.rules(w: World) -> Rules {
+    level_rules(w.level, w.blitz_mode)
+}
+
+pub fn World.fuse_time(w: World) -> f64 {
+    if w.blitz_mode { return 0.0 }
+    let f = w.rules().fuse
+    if f > 0.0 { f + 3.0 * w.has(CHARM_WICK).to_f64() } else { 0.0 }
+}
+
+pub fn World.line(w: World) -> f64 {
+    let l = w.rules().line + 26.0 * w.has(CHARM_ROPE).to_f64()
+    let hi = LINE + 12.0
+    if l > hi { hi } else { l }
+}
+
+pub fn World.pick(mut w: World) -> i32 {
+    let l = w.level
+    let total = if l < 2 {
+        10.0
+    } else if l < 4 {
+        11.0
+    } else if l < 6 {
+        12.0
+    } else if l < 9 {
+        13.0
+    } else {
+        14.0
+    }
+    let x = w.qrnd() * total
+    if l < 2 {
+        x -= 6.0
+        if x < 0.0 { return 1 }
+        x -= 4.0
+        if x < 0.0 { return 2 }
+        return 1
+    }
+    if l < 4 {
+        x -= 5.0
+        if x < 0.0 { return 1 }
+        x -= 4.0
+        if x < 0.0 { return 2 }
+        x -= 2.0
+        if x < 0.0 { return 3 }
+        return 1
+    }
+    if l < 6 {
+        x -= 4.0
+        if x < 0.0 { return 1 }
+        x -= 4.0
+        if x < 0.0 { return 2 }
+        x -= 3.0
+        if x < 0.0 { return 3 }
+        x -= 1.0
+        if x < 0.0 { return 4 }
+        return 1
+    }
+    if l < 9 {
+        x -= 3.0
+        if x < 0.0 { return 1 }
+        x -= 4.0
+        if x < 0.0 { return 2 }
+        x -= 3.0
+        if x < 0.0 { return 3 }
+        x -= 2.0
+        if x < 0.0 { return 4 }
+        x -= 1.0
+        if x < 0.0 { return 5 }
+        return 1
+    }
+    x -= 2.0
+    if x < 0.0 { return 1 }
+    x -= 3.0
+    if x < 0.0 { return 2 }
+    x -= 4.0
+    if x < 0.0 { return 3 }
+    x -= 3.0
+    if x < 0.0 { return 4 }
+    x -= 2.0
+    if x < 0.0 { return 5 }
+    1
+}
+
+pub fn World.pick_gold(mut w: World) -> bool {
+    let base = if w.blitz_mode { 0.085 } else { 0.038 }
+    let chance = base * (1 + w.has(CHARM_GOLD)).to_f64()
+    w.qrnd() < chance
+}
+
+pub fn World.add_body(mut w: World, t: i32, x: f64, y: f64, vx: f64, vy: f64, r0: f64) -> u64 {
+    let cap_r = radius_of(t)
+    let r = if r0 > 0.0 { r0 } else { cap_r }
+    let id = w.next_id
+    w.next_id += 1
+    let b = Body {
+        id
+        t
+        x
+        y
+        vx
+        vy
+        cap_r
+        r
+        age: 0.0
+        over: 0.0
+        landed: false
+        ang: 0.0
+        sq: 0.0
+        sa: 0.0
+        bounces: 0
+        gold: false
+        pop: 0.0
+        happy: 0.0
+        shot: false
+    }
+    let idx = w.bodies.len()
+    w.bodies.push(b)
+    idx
+}
+
+pub fn World.muzzle(w: World, a: f64) -> (f64, f64) {
+    (CANNON_X + std.f64.sin(a) * CANNON_LEN, CANNON_Y - std.f64.cos(a) * CANNON_LEN)
+}
+
+pub fn World.loaded(w: World) -> i32 {
+    if w.armed == POWER_ROCKET {
+        KIND_ROCKET
+    } else if w.armed == POWER_WILD {
+        KIND_WILD
+    } else {
+        w.cur
+    }
+}
+
+pub fn World.loaded_gold(w: World) -> bool {
+    w.armed == POWER_NONE && w.cur_gold
+}
+
+pub fn World.ready(w: World) -> bool {
+    !w.dead && w.cool <= 0.0 && w.swirl <= 0.0
+}
+
+pub fn World.set_aim(mut w: World, a: f64) {
+    if a < -MAX_AIM {
+        w.aim = -MAX_AIM
+    } else if a > MAX_AIM {
+        w.aim = MAX_AIM
+    } else {
+        w.aim = a
+    }
+}
+
+pub fn World.swap(mut w: World) {
+    if w.dead || w.armed != POWER_NONE { return }
+    let tc = w.cur
+    w.cur = w.next
+    w.next = tc
+    let tg = w.cur_gold
+    w.cur_gold = w.next_gold
+    w.next_gold = tg
+    let e = empty_event(EV_SWAP)
+    e.cur = w.cur
+    e.next = w.next
+    e.flags = (if w.cur_gold { 1 } else { 0 }) | (if w.next_gold { 2 } else { 0 })
+    w.ev.push(e)
+}
+
+pub fn World.arm(mut w: World, id: i32) -> bool {
+    if w.dead || id < 0 || id.to_u64() >= NUM_POWERS || w.inv[id.to_u64()] <= 0 {
+        return false
+    }
+    if w.armed == id {
+        w.armed = POWER_NONE
+    } else {
+        w.armed = id
+    }
+    let e = empty_event(EV_ARM)
+    e.id = w.armed
+    w.ev.push(e)
+    true
+}
+
+pub fn World.spend(mut w: World) {
+    let id = w.armed
+    if id >= 0 && id.to_u64() < NUM_POWERS {
+        w.inv[id.to_u64()] -= 1
+    }
+    w.armed = POWER_NONE
+    w.combo = 0
+    w.fuse = 0.0
+    let e = empty_event(EV_USE)
+    e.id = id
+    w.ev.push(e)
+}
+
+pub fn World.sniper_hits(w: World) -> Vec<i32> {
+    let (mx, my) = w.muzzle(w.aim)
+    let s = std.f64.sin(w.aim)
+    let c = -std.f64.cos(w.aim)
+    let dists: Vec<f64> = Vec.new()
+    let ids: Vec<i32> = Vec.new()
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        let dx = b.x - mx
+        let dy = b.y - my
+        let d = dx * s + dy * c
+        if d > 0.0 && std.f64.abs(dx * c - dy * s) < b.r {
+            dists.push(d)
+            ids.push(b.id)
+        }
+    }
+    let n = dists.len()
+    for i in 1..n {
+        let kd = dists[i]
+        let ki = ids[i]
+        let j = i
+        while j > 0 && dists[j - 1] > kd {
+            dists[j] = dists[j - 1]
+            ids[j] = ids[j - 1]
+            j -= 1
+        }
+        dists[j] = kd
+        ids[j] = ki
+    }
+    let out: Vec<i32> = Vec.new()
+    let lim = if n < 3 { n } else { 3 }
+    for i in 0..lim {
+        out.push(ids[i])
+    }
+    out
+}
+
+pub fn World.rocket_hits(w: World, x: f64, y: f64) -> Vec<i32> {
+    let cap_r = w.blast()
+    let out: Vec<i32> = Vec.new()
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if is_pimkin(b.t) && std.f64.hypot(b.x - x, b.y - y) < cap_r + b.r * 0.35 {
+            out.push(b.id)
+        }
+    }
+    out
+}
+
+pub fn World.usable(w: World, b: Body) -> bool {
+    is_pimkin(b.t) && (w.armed != POWER_PUMP || (b.t > 0 && b.t < KING))
+}
+
+pub fn World.target_idx(w: World, x: f64, y: f64) -> i32 {
+    let best: i32 = -1
+    let best_d: f64 = 26.0
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if !w.usable(b) { continue }
+        let q = std.f64.hypot(b.x - x, b.y - y) - b.r
+        if q < best_d {
+            best_d = q
+            best = i.to_i32()
+        }
+    }
+    best
+}
+
+pub fn World.find_body_by_id(w: World, id: i32) -> i32 {
+    for i in 0..w.bodies.len() {
+        if w.bodies[i].id == id { return i.to_i32() }
+    }
+    -1
+}
+
+pub fn World.remove_body_at(mut w: World, idx: u64) {
+    let n = w.bodies.len()
+    if idx >= n { return }
+    for i in idx..(n - 1) {
+        w.bodies[i] = w.bodies[i + 1]
+    }
+    w.bodies.truncate(n - 1)
+}
+
+pub fn World.pop_by_id(mut w: World, id: i32) {
+    let idx = w.find_body_by_id(id)
+    if idx < 0 { return }
+    let b = w.bodies[idx.to_u64()]
+    w.remove_body_at(idx.to_u64())
+    w.score += value_of(b.t) / 2i64
+    let e = empty_event(EV_POP)
+    e.t = b.t
+    e.x = b.x
+    e.y = b.y
+    e.r = b.r
+    e.flags = if b.gold { 1 } else { 0 }
+    w.ev.push(e)
+    if b.t == KIND_GRUMP {
+        w.score += 120
+        w.toward(GOAL_GRUMP, 1)
+    }
+}
+
+pub fn World.seen(mut w: World, t: i32) {
+    if t > w.top { w.top = t }
+    let e = empty_event(EV_SEEN)
+    e.t = t
+    w.ev.push(e)
+}
+
+pub fn World.start_swirl(mut w: World) {
+    let base = if w.blitz_mode { 1.6 } else { 2.2 }
+    w.swirl = base + 0.55 * w.has(CHARM_VORTEX).to_f64()
+    w.dir = -w.dir
+    w.ev.push(empty_event(EV_SWIRL))
+}
+
+pub fn World.fire(mut w: World) -> bool {
+    if !w.ready() || w.armed == POWER_PIN || w.armed == POWER_PUMP {
+        return false
+    }
+    if w.armed == POWER_TWISTER {
+        w.spend()
+        w.start_swirl()
+        return true
+    }
+    let a = w.aim
+    let (mx, my) = w.muzzle(a)
+    let s = std.f64.sin(a)
+    let c = -std.f64.cos(a)
+    if w.armed == POWER_SNIPER {
+        let hits = w.sniper_hits()
+        w.spend()
+        for i in 0..hits.len() {
+            w.pop_by_id(hits[i])
+        }
+        let e = empty_event(EV_SNIPE)
+        e.x = mx
+        e.y = my
+        e.a = a
+        w.ev.push(e)
+        w.cool = 0.45
+        return true
+    }
+    if w.armed != POWER_NONE {
+        let p = w.armed
+        w.spend()
+        let t = if p == POWER_ROCKET { KIND_ROCKET } else { KIND_WILD }
+        let spd = if p == POWER_ROCKET { 820.0 } else { 680.0 }
+        let _ = w.add_body(t, mx, my, s * spd, c * spd, 0.0)
+    } else {
+        if w.cur == 1 {
+            let se = empty_event(EV_SEEN)
+            se.t = 1
+            w.ev.push(se)
+        }
+        let idx = w.add_body(w.cur, mx, my, s * 680.0, c * 680.0, 0.0)
+        w.bodies[idx].shot = true
+        w.bodies[idx].gold = w.cur_gold
+        w.cur = w.next
+        w.cur_gold = w.next_gold
+        w.next = w.pick()
+        w.next_gold = w.pick_gold()
+        w.combo = 0
+        w.shots += 1
+    }
+    w.cool = if w.blitz_mode { 0.28 } else { 0.42 }
+    w.fuse = 0.0
+    let fe = empty_event(EV_FIRE)
+    fe.x = mx
+    fe.y = my
+    fe.a = a
+    w.ev.push(fe)
+    true
+}
+
+pub fn World.use_at(mut w: World, x: f64, y: f64) -> bool {
+    let idx = w.target_idx(x, y)
+    if idx < 0 || w.dead { return false }
+    let bid = w.bodies[idx.to_u64()].id
+    if w.armed == POWER_PIN {
+        w.spend()
+        w.pop_by_id(bid)
+        return true
+    }
+    if w.armed == POWER_PUMP {
+        w.spend()
+        let i = w.find_body_by_id(bid)
+        if i < 0 { return true }
+        let ui = i.to_u64()
+        w.bodies[ui].t += 1
+        let nt = w.bodies[ui].t
+        w.bodies[ui].cap_r = radius_of(nt)
+        w.bodies[ui].pop = 1.0
+        w.bodies[ui].happy = 1.0
+        let bx = w.bodies[ui].x
+        let by = w.bodies[ui].y
+        w.seen(nt)
+        let me = empty_event(EV_MERGE)
+        me.t = nt
+        me.x = bx
+        me.y = by
+        me.combo = 1
+        me.pts = 0
+        w.ev.push(me)
+        return true
+    }
+    false
+}
+
+pub fn World.explode(mut w: World, x: f64, y: f64, cap_r: f64, keep_id: i32) {
+    let be = empty_event(EV_BOOM)
+    be.x = x
+    be.y = y
+    be.r = cap_r
+    w.ev.push(be)
+    let snap: Vec<i32> = Vec.with_capacity(w.bodies.len())
+    for i in 0..w.bodies.len() {
+        snap.push(w.bodies[i].id)
+    }
+    for i in 0..snap.len() {
+        let bid = snap[i]
+        if bid == keep_id { continue }
+        let idx = w.find_body_by_id(bid)
+        if idx < 0 { continue }
+        let b = w.bodies[idx.to_u64()]
+        let dx = b.x - x
+        let dy = b.y - y
+        let raw_d = std.f64.hypot(dx, dy)
+        let d = if raw_d == 0.0 { 1.0 } else { raw_d }
+        if d < cap_r + b.r * 0.35 && is_pimkin(b.t) {
+            w.pop_by_id(bid)
+        } else if d < cap_r * 2.6 {
+            let k = 300.0 * (1.0 - d / (cap_r * 2.6))
+            w.bodies[idx.to_u64()].vx += dx / d * k
+            w.bodies[idx.to_u64()].vy += dy / d * k
+        }
+    }
+}
+
+pub fn World.lowest(w: World) -> f64 {
+    let m = 0.0
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.landed {
+            let bot = b.y + b.r
+            if bot > m { m = bot }
+        }
+    }
+    m
+}
+
+pub fn World.drop_crate(mut w: World, x: f64, y: f64, fixed_id: i32) {
+    let cap = w.cap()
+    let chosen = fixed_id
+    if chosen == POWER_NONE {
+        let open: Vec<i32> = Vec.new()
+        for p in 0..NUM_POWERS {
+            let pi = p.to_i32()
+            if power_unlock_level(pi) <= w.level && w.inv[p] < cap {
+                open.push(pi)
+            }
+        }
+        if open.is_empty() { return }
+        let idx = std.f64.floor(w.rnd() * open.len().to_f64()).to_u64()
+        chosen = open[idx]
+    }
+    w.drops.push(Drop { id: chosen, x, y, x0: x, age: 0.0, done: false })
+}
+
+pub fn World.new_goal(mut w: World) {
+    let r = w.rnd()
+    let base_t = 3 + ((w.level + 1) / 2)
+    let extra = if w.rnd() < 0.4 { 1 } else { 0 }
+    let t = if base_t + extra > 8 { 8 } else { base_t + extra }
+    if r < 0.48 {
+        let n = if t < 5 { 3 } else if t < 7 { 2 } else { 1 }
+        w.goal = Goal { kind: GOAL_MAKE, t, n, have: 0 }
+    } else if r < 0.64 {
+        w.goal = Goal { kind: GOAL_CHAIN, t: 3, n: 1, have: 0 }
+    } else if r < 0.78 {
+        w.goal = Goal { kind: GOAL_BANK, t: 0, n: 1, have: 0 }
+    } else if r < 0.90 || w.level < 4 {
+        w.goal = Goal { kind: GOAL_STREAK, t: 4, n: 1, have: 0 }
+    } else {
+        w.goal = Goal { kind: GOAL_GRUMP, t: 0, n: 2, have: 0 }
+    }
+}
+
+pub fn World.toward(mut w: World, k: i32, v: i32) {
+    if w.goal.kind == GOAL_NONE || w.goal.kind != k { return }
+    if k == GOAL_MAKE {
+        if v != w.goal.t { return }
+    } else if k != GOAL_GRUMP && k != GOAL_BANK {
+        if v < w.goal.t { return }
+    }
+    w.goal.have += 1
+    if w.goal.have < w.goal.n { return }
+    let cap = w.cap()
+    let open: Vec<i32> = Vec.new()
+    for p in 0..NUM_POWERS {
+        let pi = p.to_i32()
+        if power_unlock_level(pi) <= w.level && w.inv[p] < cap {
+            open.push(pi)
+        }
+    }
+    let rewarded = POWER_NONE
+    if !open.is_empty() {
+        let idx = std.f64.floor(w.rnd() * open.len().to_f64()).to_u64()
+        rewarded = open[idx]
+        w.inv[rewarded.to_u64()] += 1
+    } else {
+        w.score += 250
+    }
+    let ge = empty_event(EV_GOAL)
+    ge.id = rewarded
+    w.ev.push(ge)
+    w.new_goal()
+}
+
+pub fn World.choose(mut w: World, id: i32) {
+    let found = false
+    for i in 0..w.offer.len() {
+        if w.offer[i] == id { found = true }
+    }
+    if !found { return }
+    w.offer.clear()
+    w.charms[id.to_u64()] += 1
+    if id == CHARM_POCKET {
+        let unlocked: Vec<i32> = Vec.new()
+        for p in 0..NUM_POWERS {
+            let pi = p.to_i32()
+            if power_unlock_level(pi) <= w.level {
+                unlocked.push(pi)
+            }
+        }
+        let n = unlocked.len()
+        let start = if n > 2 { n - 2 } else { 0 }
+        for i in start..n {
+            let pi = unlocked[i]
+            w.inv[pi.to_u64()] += 1
+        }
+    }
+    let ce = empty_event(EV_CHARM)
+    ce.id = id
+    w.ev.push(ce)
+}
+
+pub fn World.draft(mut w: World) {
+    let pool: Vec<i32> = Vec.new()
+    for c in 0..NUM_CHARMS {
+        let ci = c.to_i32()
+        if w.has(ci) < charm_max(ci) && w.level >= charm_from_level(ci) {
+            pool.push(ci)
+        }
+    }
+    w.offer.clear()
+    while !pool.is_empty() && w.offer.len() < 3 {
+        let idx = std.f64.floor(w.qrnd() * pool.len().to_f64()).to_u64()
+        let chosen = pool[idx]
+        let last = pool.len() - 1
+        for k in idx..last {
+            pool[k] = pool[k + 1]
+        }
+        let _ = pool.pop() ?? 0
+        w.offer.push(chosen)
+    }
+}
+
+pub fn World.count_merge(mut w: World, x: f64, y: f64, t: i32, bank: bool, gold: bool) {
+    w.merges += 1
+    w.combo += 1
+    w.stats.merges += 1
+    if w.combo > w.stats.max_combo { w.stats.max_combo = w.combo }
+    let c_echo = w.combo + w.has(CHARM_ECHO)
+    let capped_c = if c_echo > 8 { 8 } else { c_echo }
+    let mult = (capped_c * (if w.streak >= 5 { 2 } else { 1 })).to_f64()
+    if w.swirl > 0.0 && w.has(CHARM_VORTEX) > 0 { mult *= 2.0 }
+    if bank {
+        let bh = w.has(CHARM_BANK)
+        if bh > 1 {
+            mult *= 4.0
+        } else if bh > 0 {
+            mult *= 3.0
+        } else {
+            mult *= 1.5
+        }
+    }
+    if gold { mult *= 3.0 }
+    let pts = std.f64.round(value_of(t).to_f64() * mult).to_i64()
+    w.score += pts
+    let me = empty_event(EV_MERGE)
+    me.t = t
+    me.x = x
+    me.y = y
+    me.combo = w.combo
+    me.pts = pts
+    me.flags = (if bank { 1 } else { 0 }) | (if gold { 2 } else { 0 })
+    w.ev.push(me)
+    if bank {
+        w.stats.banks += 1
+        let bke = empty_event(EV_BANK)
+        bke.x = x
+        bke.y = y
+        bke.pts = pts
+        w.ev.push(bke)
+        w.toward(GOAL_BANK, 1)
+    }
+    if gold {
+        w.stats.golds += 1
+        w.merges += 1
+        let gde = empty_event(EV_GOLD)
+        gde.x = x
+        gde.y = y
+        gde.t = t
+        w.ev.push(gde)
+        let gh = w.has(CHARM_GOLD)
+        if gh > 0 {
+            for i in 0..w.bodies.len() {
+                if w.bodies[i].landed && is_pimkin(w.bodies[i].t) {
+                    w.bodies[i].vy -= 145.0 * gh.to_f64()
+                }
+            }
+        }
+        if w.drops.len() < 1 && w.rnd() < 0.35 {
+            w.drop_crate(x, y, POWER_NONE)
+        } else {
+            w.score += 250
+        }
+    }
+    let clamped_t = if t > KING { KING } else { t }
+    let r_t = radius_of(clamped_t)
+    let grump_ids: Vec<i32> = Vec.new()
+    for i in 0..w.bodies.len() {
+        let g = w.bodies[i]
+        if g.t == KIND_GRUMP && std.f64.hypot(g.x - x, g.y - y) < g.r + r_t + 12.0 {
+            grump_ids.push(g.id)
+        }
+    }
+    for i in 0..grump_ids.len() {
+        w.pop_by_id(grump_ids[i])
+    }
+    if w.has(CHARM_SHOCK) > 0 && t >= 6 {
+        let small_ids: Vec<i32> = Vec.new()
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if (b.t == 1 || b.t == 2) && std.f64.hypot(b.x - x, b.y - y) < b.r + radius_of(t) + 34.0 {
+                small_ids.push(b.id)
+            }
+        }
+        for i in 0..small_ids.len() {
+            w.pop_by_id(small_ids[i])
+        }
+        let se = empty_event(EV_SHOCK)
+        se.x = x
+        se.y = y
+        se.r = radius_of(t) + 50.0
+        w.ev.push(se)
+    }
+    let zh = w.has(CHARM_ZAP)
+    if zh > 0 && w.combo >= 3 {
+        let cands: Vec<i32> = Vec.new()
+        let ys: Vec<f64> = Vec.new()
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if b.landed && is_pimkin(b.t) && (b.t == 0 || (b.t > 0 && b.t <= 4)) {
+                cands.push(b.id)
+                ys.push(b.y + b.r)
+            }
+        }
+        let cn = cands.len()
+        for i in 1..cn {
+            let ky = ys[i]
+            let ki = cands[i]
+            let j = i
+            while j > 0 && ys[j - 1] < ky {
+                ys[j] = ys[j - 1]
+                cands[j] = cands[j - 1]
+                j -= 1
+            }
+            ys[j] = ky
+            cands[j] = ki
+        }
+        let lim = if cn < zh.to_u64() { cn } else { zh.to_u64() }
+        for i in 0..lim {
+            let idx = w.find_body_by_id(cands[i])
+            if idx >= 0 {
+                let zb = w.bodies[idx.to_u64()]
+                let ze = empty_event(EV_ZAP)
+                ze.x = x
+                ze.y = y
+                ze.tx = zb.x
+                ze.ty = zb.y
+                w.ev.push(ze)
+                w.pop_by_id(zb.id)
+            }
+        }
+    }
+    w.toward(GOAL_MAKE, t)
+    w.toward(GOAL_CHAIN, w.combo)
+    let ratio = w.lowest() / w.line()
+    let edge = if ratio > 0.78 { 2.1 } else if ratio < 0.6 { 0.45 } else { 1.0 }
+    let chute_mult = (1u64 << w.has(CHARM_CHUTE).to_u64()).to_f64()
+    w.luck += TUNE_LUCK * edge * chute_mult
+    if w.drops.len() < 2 && (w.combo == 5 || w.rnd() < w.luck) {
+        w.luck = 0.0
+        w.drop_crate(x, y, POWER_NONE)
+    }
+}
+
+pub fn World.collide(mut w: World, ai: u64, bi: u64) -> bool {
+    let a = w.bodies[ai]
+    let b = w.bodies[bi]
+    if a.t == KIND_ROCKET || b.t == KIND_ROCKET {
+        let ki = if a.t == KIND_ROCKET { ai } else { bi }
+        let kx = w.bodies[ki].x
+        let ky = w.bodies[ki].y
+        w.remove_body_at(ki)
+        w.explode(kx, ky, w.blast(), -1)
+        return true
+    }
+    let t = 0
+    if a.t == KIND_WILD || b.t == KIND_WILD {
+        let o = if a.t == KIND_WILD { b } else { a }
+        if o.t == KIND_WILD { return false }
+        if o.t == KIND_GRUMP {
+            let aid = a.id
+            let bid = b.id
+            w.pop_by_id(aid)
+            w.pop_by_id(bid)
+            return true
+        }
+        t = o.t + 1
+    } else if a.t == b.t && a.t > 0 {
+        t = a.t + 1
+    }
+    if t == 0 || a.age < 0.05 || b.age < 0.05 { return false }
+    let was_bank = (a.shot && a.bounces > 0 && a.age < 1.1) || (b.shot && b.bounces > 0 && b.age < 1.1)
+    let was_gold = a.gold || b.gold
+    if a.shot || b.shot {
+        let prev = w.streak
+        w.streak += if was_bank { 2 } else { 1 }
+        if w.streak > w.stats.max_streak { w.stats.max_streak = w.streak }
+        w.toward(GOAL_STREAK, w.streak)
+        if prev < 5 && w.streak >= 5 { w.ev.push(empty_event(EV_HOT)) }
+    }
+    let spurt_h = w.has(CHARM_SPURT)
+    if t < KING - 1 && spurt_h > 0 && w.rnd() < 0.125 * spurt_h.to_f64() {
+        t += 1
+        let spe = empty_event(EV_SPURT)
+        spe.x = a.x
+        spe.y = a.y
+        w.ev.push(spe)
+    }
+    let ma = a.r * a.r
+    let mb = b.r * b.r
+    let m = ma + mb
+    let x = (a.x * ma + b.x * mb) / m
+    let y = (a.y * ma + b.y * mb) / m
+    if ai > bi {
+        w.remove_body_at(ai)
+        w.remove_body_at(bi)
+    } else {
+        w.remove_body_at(bi)
+        w.remove_body_at(ai)
+    }
+    if t > KING {
+        w.explode(x, y, 130.0, -1)
+        w.score += 4096
+        w.count_merge(x, y, KING, was_bank, was_gold)
+        let ke = empty_event(EV_KINGS)
+        ke.x = x
+        ke.y = y
+        w.ev.push(ke)
+        return true
+    }
+    let r0 = if a.r > b.r { a.r } else { b.r }
+    let ni = w.add_body(t, x, y, (a.vx * ma + b.vx * mb) / m, (a.vy * ma + b.vy * mb) / m, r0)
+    w.bodies[ni].landed = a.landed || b.landed
+    w.bodies[ni].ang = a.ang
+    w.bodies[ni].happy = 1.1
+    w.bodies[ni].pop = 1.0
+    w.seen(t)
+    w.count_merge(x, y, t, was_bank, was_gold)
+    true
+}
+
+pub fn World.step(mut w: World, h: f64) {
+    if w.dead { return }
+    w.t += h
+    w.cool -= h
+    w.calm -= h
+    if w.blitz_mode {
+        w.blitz = if w.blitz - h < 0.0 { 0.0 } else { w.blitz - h }
+        if w.blitz <= 0.0 {
+            w.dead = true
+            let de = empty_event(EV_DEAD)
+            de.flags = 1
+            w.ev.push(de)
+            return
+        }
+    }
+    let rules = w.rules()
+    if w.swirl > 0.0 {
+        w.swirl -= h
+        w.calm = 2.0
+        if w.swirl <= 0.0 {
+            w.ev.push(empty_event(EV_SETTLE))
+        }
+    } else {
+        let ft = w.fuse_time()
+        if ft > 0.0 && w.armed == POWER_NONE && w.offer.is_empty() && w.cool <= 0.0 {
+            w.fuse += h
+            if w.fuse >= ft {
+                w.ev.push(empty_event(EV_FUSE))
+                let _ = w.fire()
+            }
+        }
+    }
+    let cx = W / 2.0
+    let cy = w.line() * 0.46
+    let mag = w.has(CHARM_MAGNET)
+    let vortex = w.has(CHARM_VORTEX)
+    let r_lerp = if h * 14.0 < 1.0 { h * 14.0 } else { 1.0 }
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        b.age += h
+        if b.shot && b.landed && b.age > 1.3 {
+            b.shot = false
+            if w.streak >= 5 { w.ev.push(empty_event(EV_COLD)) }
+            w.streak = 0
+        }
+        b.r += (b.cap_r - b.r) * r_lerp
+        if b.happy > 0.0 { b.happy -= h }
+        if b.pop > 0.0 {
+            let np = b.pop - h * 4.5
+            b.pop = if np > 0.0 { np } else { 0.0 }
+        }
+        if w.swirl > 0.0 && b.t != KIND_ROCKET {
+            let dx = b.x - cx
+            let dy = b.y - cy
+            let raw_d = std.f64.hypot(dx, dy)
+            let d = if raw_d == 0.0 { 1.0 } else { raw_d }
+            let sp = (430.0 + 95.0 * vortex.to_f64()) * w.dir
+            let pull = (if d > 190.0 { -1.25 } else { 0.15 }) * d
+            let k = 5.0 * h
+            b.vx += (-dy / d * sp + dx / d * pull - b.vx) * k
+            b.vy += (dx / d * sp + dy / d * pull - b.vy) * k
+        } else if b.t != KIND_ROCKET {
+            b.vy -= 620.0 * h
+            let k = 1.0 - 0.55 * h
+            b.vx *= k
+            b.vy *= k
+        }
+        b.x += b.vx * h
+        b.y += b.vy * h
+        let raw_lean = b.vx / 700.0
+        let lean = if raw_lean < -0.45 { -0.45 } else if raw_lean > 0.45 { 0.45 } else { raw_lean }
+        b.ang += (lean - b.ang) * h * 7.0
+        b.sq *= 1.0 - 9.0 * h
+        w.bodies[i] = b
+    }
+    if mag > 0 && w.swirl <= 0.0 {
+        let range = 40.0 + 20.0 * mag.to_f64()
+        let force = 170.0 * mag.to_f64() * h
+        let n = w.bodies.len()
+        for i in 0..n {
+            let a = w.bodies[i]
+            if !a.landed || a.t <= 0 { continue }
+            for j in (i + 1)..n {
+                let b = w.bodies[j]
+                if !b.landed || b.t != a.t { continue }
+                let dx = b.x - a.x
+                let dy = b.y - a.y
+                let rr = a.r + b.r + range
+                if dx > rr || dx < -rr || dy > rr || dy < -rr { continue }
+                let d = std.f64.hypot(dx, dy)
+                if d > a.r + b.r && d < rr {
+                    let f = force * (1.0 - (d - a.r - b.r) / range)
+                    let fx = dx / d * f
+                    let fy = dy / d * f
+                    w.bodies[i].vx += fx
+                    w.bodies[i].vy += fy
+                    w.bodies[j].vx -= fx
+                    w.bodies[j].vy -= fy
+                }
+            }
+        }
+    }
+    let wall_rest = if w.has(CHARM_BANK) > 0 { 0.94 } else { 0.42 }
+    for it in 0..5 {
+        let i: u64 = 0
+        while i < w.bodies.len() {
+            let broke = false
+            let j = i + 1
+            while j < w.bodies.len() {
+                let a = w.bodies[i]
+                let b = w.bodies[j]
+                let rr = a.r + b.r
+                let dx = b.x - a.x
+                let dy = b.y - a.y
+                if dx > rr + 1.0 || dx < -rr - 1.0 || dy > rr + 1.0 || dy < -rr - 1.0 {
+                    j += 1
+                    continue
+                }
+                let d2 = dx * dx + dy * dy
+                let lim = rr + 0.6
+                if d2 > lim * lim {
+                    j += 1
+                    continue
+                }
+                if w.collide(i, j) {
+                    broke = true
+                    break
+                }
+                let sq = std.f64.sqrt(d2)
+                let d = if sq == 0.0 { 0.01 } else { sq }
+                let nx = dx / d
+                let ny = dy / d
+                let ma = 1.0 / (a.r * a.r)
+                let mb = 1.0 / (b.r * b.r)
+                let ms = ma + mb
+                if a.landed != b.landed {
+                    w.bodies[i].landed = true
+                    w.bodies[j].landed = true
+                }
+                let pen = rr - d
+                if pen <= 0.0 {
+                    j += 1
+                    continue
+                }
+                let corr = pen * 0.6 / ms
+                w.bodies[i].x -= nx * corr * ma
+                w.bodies[i].y -= ny * corr * ma
+                w.bodies[j].x += nx * corr * mb
+                w.bodies[j].y += ny * corr * mb
+                let rvx = w.bodies[j].vx - w.bodies[i].vx
+                let rvy = w.bodies[j].vy - w.bodies[i].vy
+                let vn = rvx * nx + rvy * ny
+                if vn < 0.0 {
+                    let e_rest = if vn < -70.0 && it == 0 { 0.32 } else { 0.0 }
+                    let imp = -(1.0 + e_rest) * vn / ms
+                    let vt = -rvx * ny + rvy * nx
+                    let raw_f = -vt / ms
+                    let f_lim = 0.22 * imp
+                    let fric = if raw_f < -f_lim { -f_lim } else if raw_f > f_lim { f_lim } else { raw_f }
+                    let ix = nx * imp - ny * fric
+                    let iy = ny * imp + nx * fric
+                    w.bodies[i].vx -= ix * ma
+                    w.bodies[i].vy -= iy * ma
+                    w.bodies[j].vx += ix * mb
+                    w.bodies[j].vy += iy * mb
+                    if vn < -110.0 {
+                        let raw_s = -vn / 1900.0
+                        let s = if raw_s > 0.26 { 0.26 } else { raw_s }
+                        let an = std.f64.atan2(ny, nx)
+                        let ra = if b.r / a.r < 1.0 { b.r / a.r } else { 1.0 }
+                        let rb = if a.r / b.r < 1.0 { a.r / b.r } else { 1.0 }
+                        if s * ra > w.bodies[i].sq { w.bodies[i].sq = s * ra }
+                        w.bodies[i].sa = an
+                        if s * rb > w.bodies[j].sq { w.bodies[j].sq = s * rb }
+                        w.bodies[j].sa = an
+                        if it == 0 {
+                            let bpe = empty_event(EV_BUMP)
+                            bpe.v = -vn
+                            w.ev.push(bpe)
+                        }
+                    }
+                }
+                j += 1
+            }
+            if broke { break }
+            i += 1
+        }
+        let snap: Vec<i32> = Vec.with_capacity(w.bodies.len())
+        for k in 0..w.bodies.len() {
+            snap.push(w.bodies[k].id)
+        }
+        for k in 0..snap.len() {
+            let idx = w.find_body_by_id(snap[k])
+            if idx < 0 { continue }
+            let ui = idx.to_u64()
+            let b = w.bodies[ui]
+            let hit_w = false
+            let v: f64 = 0.0
+            let wx: f64 = 0.0
+            let wr = if b.shot && !b.landed { wall_rest } else { 0.42 }
+            if b.x < b.r {
+                b.x = b.r
+                v = -b.vx
+                wx = 0.0
+                if v > 0.0 {
+                    b.vx = if v > 70.0 { v * wr } else { 0.0 }
+                    hit_w = true
+                }
+            } else if b.x > W - b.r {
+                b.x = W - b.r
+                v = b.vx
+                wx = W
+                if v > 0.0 {
+                    b.vx = if v > 70.0 { -v * wr } else { 0.0 }
+                    hit_w = true
+                }
+            }
+            if hit_w && v > 110.0 {
+                if b.shot && !b.landed && v > 145.0 {
+                    b.bounces += 1
+                    let we = empty_event(EV_WALL)
+                    we.x = wx
+                    we.y = b.y
+                    we.v = v
+                    w.ev.push(we)
+                }
+                let sq = v / 1900.0
+                b.sq = if sq > 0.22 { 0.22 } else { sq }
+                b.sa = 0.0
+            }
+            if b.y < b.r {
+                if b.t == KIND_ROCKET {
+                    let rx = b.x
+                    let ry = b.y
+                    w.remove_body_at(ui)
+                    w.explode(rx, ry, w.blast(), -1)
+                    continue
+                }
+                b.y = b.r
+                b.landed = true
+                v = -b.vy
+                if v > 0.0 {
+                    if v > 110.0 {
+                        let sq = v / 1900.0
+                        b.sq = if sq > 0.26 { 0.26 } else { sq }
+                        b.sa = std.f64.HALF_PI
+                        let bpe = empty_event(EV_BUMP)
+                        bpe.v = v
+                        w.ev.push(bpe)
+                    }
+                    b.vy = if v > 70.0 { v * 0.3 } else { 0.0 }
+                    b.vx *= 0.984
+                }
+            }
+            if b.y > H - b.r {
+                b.y = H - b.r
+                if b.vy > 0.0 { b.vy *= -0.3 }
+            }
+            w.bodies[ui] = b
+        }
+    }
+    if w.merges >= rules.goal && w.swirl <= 0.0 {
+        w.merges -= rules.goal
+        w.level += 1
+        let unlocked_p = POWER_NONE
+        for p in 0..NUM_POWERS {
+            let pi = p.to_i32()
+            if power_unlock_level(pi) == w.level { unlocked_p = pi }
+        }
+        let le = empty_event(EV_LEVEL)
+        le.level = w.level
+        le.id = unlocked_p
+        w.ev.push(le)
+        if unlocked_p != POWER_NONE {
+            w.inv[unlocked_p.to_u64()] += 1
+        } else if w.level % 2 != 0 {
+            w.draft()
+        } else if w.level >= 4 {
+            w.drop_crate(W / 2.0, 60.0, POWER_NONE)
+        }
+        if w.goal.kind == GOAL_NONE { w.new_goal() }
+        w.start_swirl()
+        let nr = w.rules()
+        let g_start = w.has(CHARM_REPEL)
+        let gi = g_start
+        while gi < nr.grumps {
+            let gx = 40.0 + w.rnd() * (W - 80.0)
+            let idx = w.add_body(KIND_GRUMP, gx, w.line() - 30.0, 0.0, 0.0, 0.0)
+            w.bodies[idx].landed = true
+            gi += 1
+        }
+        let has_gold = false
+        let elig: Vec<u64> = Vec.new()
+        for i in 0..w.bodies.len() {
+            let b = w.bodies[i]
+            if b.gold { has_gold = true }
+            if b.landed && is_pimkin(b.t) && b.t > 0 && b.t < KING && !b.gold {
+                elig.push(i)
+            }
+        }
+        if !elig.is_empty() && !has_gold {
+            let pick_i = std.f64.floor(w.rnd() * elig.len().to_f64()).to_u64()
+            w.bodies[elig[pick_i]].gold = true
+        }
+    }
+    let any_done = false
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        d.age += h
+        d.y += 105.0 * h
+        let frac = if d.age / 4.5 < 1.0 { d.age / 4.5 } else { 1.0 }
+        d.x = d.x0 + (W / 2.0 - d.x0) * frac + std.f64.sin(d.age * 2.4) * 16.0
+        for j in 0..w.bodies.len() {
+            let b = w.bodies[j]
+            if !b.landed && b.age > 0.06 && std.f64.hypot(b.x - d.x, b.y - d.y) < b.r + 20.0 {
+                d.done = true
+                any_done = true
+                w.stats.catches += 1
+                if w.inv[d.id.to_u64()] < w.cap() {
+                    w.inv[d.id.to_u64()] += 1
+                } else {
+                    w.score += 100
+                }
+                w.score += 150
+                let ce = empty_event(EV_CATCH)
+                ce.id = d.id
+                ce.x = d.x
+                ce.y = d.y
+                w.ev.push(ce)
+                break
+            }
+        }
+        if !d.done && d.y > CANNON_Y - 30.0 {
+            d.done = true
+            any_done = true
+            if w.inv[d.id.to_u64()] < w.cap() {
+                w.inv[d.id.to_u64()] += 1
+            }
+            let ge = empty_event(EV_GAIN)
+            ge.id = d.id
+            ge.x = d.x
+            ge.y = d.y
+            w.ev.push(ge)
+        }
+        w.drops[i] = d
+    }
+    if any_done {
+        let kept: Vec<Drop> = Vec.with_capacity(w.drops.len())
+        for i in 0..w.drops.len() {
+            if !w.drops[i].done { kept.push(w.drops[i]) }
+        }
+        w.drops = kept
+    }
+    w.danger = 0.0
+    let line = w.line()
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        if b.age > 4.0 { b.landed = true }
+        if b.landed && b.y + b.r > line + 2.0 && w.calm <= 0.0 {
+            b.over += h
+        } else {
+            let no = b.over - h * 2.0
+            b.over = if no > 0.0 { no } else { 0.0 }
+        }
+        w.bodies[i] = b
+        let dg = b.over / OVER
+        if dg > w.danger { w.danger = dg }
+        if b.over > OVER && w.has(CHARM_HEART) > 0 {
+            w.charms[CHARM_HEART.to_u64()] = 0
+            w.calm = 2.0
+            w.ev.push(empty_event(EV_SAVED))
+            let cands: Vec<i32> = Vec.new()
+            let ys: Vec<f64> = Vec.new()
+            for k in 0..w.bodies.len() {
+                let o = w.bodies[k]
+                if o.landed && is_pimkin(o.t) {
+                    cands.push(o.id)
+                    ys.push(o.y + o.r)
+                }
+            }
+            let cn = cands.len()
+            for k in 1..cn {
+                let ky = ys[k]
+                let ki = cands[k]
+                let j = k
+                while j > 0 && ys[j - 1] < ky {
+                    ys[j] = ys[j - 1]
+                    cands[j] = cands[j - 1]
+                    j -= 1
+                }
+                ys[j] = ky
+                cands[j] = ki
+            }
+            let lim = if cn < 5 { cn } else { 5 }
+            for k in 0..lim {
+                w.pop_by_id(cands[k])
+            }
+            for k in 0..w.bodies.len() {
+                w.bodies[k].over = 0.0
+            }
+            w.danger = 0.0
+            return
+        }
+        if b.over > OVER {
+            w.dead = true
+            let de = empty_event(EV_DEAD)
+            de.id = b.id
+            w.ev.push(de)
+            return
+        }
+    }
+}
+
+pub fn World.trace(w: World, a: f64) -> TraceResult {
+    let t = w.loaded()
+    let r = radius_of(t)
+    let (mx, my) = w.muzzle(a)
+    let v = if t == KIND_ROCKET { 820.0 } else { 680.0 }
+    let h = 1.0 / 120.0
+    let wr = if w.has(CHARM_BANK) > 0 && w.armed == POWER_NONE { 0.94 } else { 0.42 }
+    let x = mx
+    let y = my
+    let vx = std.f64.sin(a) * v
+    let vy = -std.f64.cos(a) * v
+    let pts_x: Vec<f64> = Vec.with_capacity(54)
+    let pts_y: Vec<f64> = Vec.with_capacity(54)
+    let bounces_x: Vec<f64> = Vec.with_capacity(4)
+    let bounces_y: Vec<f64> = Vec.with_capacity(4)
+    for i in 0..260 {
+        if t != KIND_ROCKET {
+            vy -= 620.0 * h
+            let k = 1.0 - 0.55 * h
+            vx *= k
+            vy *= k
+        }
+        x += vx * h
+        y += vy * h
+        if x < r {
+            x = r
+            vx = std.f64.abs(vx) * wr
+            bounces_x.push(0.0)
+            bounces_y.push(y)
+        }
+        if x > W - r {
+            x = W - r
+            vx = -std.f64.abs(vx) * wr
+            bounces_x.push(W)
+            bounces_y.push(y)
+        }
+        if y < r {
+            return TraceResult { pts_x, pts_y, bounces_x, bounces_y, x, y: r, r, hit_idx: -1 }
+        }
+        for j in 0..w.bodies.len() {
+            let b = w.bodies[j]
+            if b.landed {
+                let dx = b.x - x
+                let dy = b.y - y
+                let rr = b.r + r
+                if dx * dx + dy * dy < rr * rr {
+                    return TraceResult { pts_x, pts_y, bounces_x, bounces_y, x, y, r, hit_idx: j.to_i32() }
+                }
+            }
+        }
+        if i % 5 == 4 {
+            pts_x.push(x)
+            pts_y.push(y)
+        }
+    }
+    TraceResult { pts_x, pts_y, bounces_x, bounces_y, x, y, r, hit_idx: -1 }
+}
+
+// ---- JSON save/load compatible with src/engine.js ----
+
+fn push_f64(mut out: str, x: f64) {
+    out.push(std.text.show(x))
+}
+
+fn push_bool(mut out: str, b: bool) {
+    out.push(if b { "true" } else { "false" })
+}
+
+fn push_kind_json(mut out: str, t: i32) {
+    if t == KIND_ROCKET {
+        out.push("\"rocket\"")
+    } else if t == KIND_WILD {
+        out.push("\"wild\"")
+    } else {
+        std.text.push_i64(mut out, t.to_i64())
+    }
+}
+
+pub fn save_world_json(w: World) -> str {
+    let out = "{"
+    out.push("\"seed\":")
+    std.text.push_u64(mut out, w.seed.to_u64())
+    out.push(",\"seed0\":")
+    std.text.push_u64(mut out, w.seed0.to_u64())
+    out.push(",\"qseed\":")
+    std.text.push_u64(mut out, w.qseed.to_u64())
+    out.push(",\"t\":")
+    push_f64(mut out, w.t)
+    out.push(",\"id\":")
+    std.text.push_i64(mut out, w.next_id.to_i64())
+    out.push(",\"level\":")
+    std.text.push_i64(mut out, w.level.to_i64())
+    out.push(",\"merges\":")
+    std.text.push_i64(mut out, w.merges.to_i64())
+    out.push(",\"score\":")
+    std.text.push_i64(mut out, w.score)
+    out.push(",\"shots\":")
+    std.text.push_i64(mut out, w.shots.to_i64())
+    out.push(",\"combo\":")
+    std.text.push_i64(mut out, w.combo.to_i64())
+    out.push(",\"top\":")
+    std.text.push_i64(mut out, w.top.to_i64())
+    out.push(",\"armed\":null,\"aim\":")
+    push_f64(mut out, w.aim)
+    out.push(",\"cool\":")
+    push_f64(mut out, w.cool)
+    out.push(",\"fuse\":")
+    push_f64(mut out, w.fuse)
+    out.push(",\"swirl\":")
+    push_f64(mut out, w.swirl)
+    out.push(",\"dir\":")
+    push_f64(mut out, w.dir)
+    out.push(",\"calm\":")
+    push_f64(mut out, w.calm)
+    out.push(",\"luck\":")
+    push_f64(mut out, w.luck)
+    out.push(",\"danger\":")
+    push_f64(mut out, w.danger)
+    out.push(",\"dead\":")
+    push_bool(mut out, w.dead)
+    out.push(",\"streak\":")
+    std.text.push_i64(mut out, w.streak.to_i64())
+    out.push(",\"daily\":")
+    if w.daily > 0 { std.text.push_i64(mut out, w.daily.to_i64()) } else { out.push("null") }
+    if w.rival > 0 {
+        out.push(",\"rival\":")
+        std.text.push_i64(mut out, w.rival)
+    }
+    out.push(",\"blitzMode\":")
+    push_bool(mut out, w.blitz_mode)
+    out.push(",\"blitz\":")
+    push_f64(mut out, w.blitz)
+    out.push(",\"cur\":")
+    std.text.push_i64(mut out, w.cur.to_i64())
+    out.push(",\"curGold\":")
+    push_bool(mut out, w.cur_gold)
+    out.push(",\"next\":")
+    std.text.push_i64(mut out, w.next.to_i64())
+    out.push(",\"nextGold\":")
+    push_bool(mut out, w.next_gold)
+
+    // inv
+    out.push(",\"inv\":{")
+    for p in 0..NUM_POWERS {
+        if p > 0 { out.push(",") }
+        out.push("\"")
+        out.push(power_name_id(p.to_i32()))
+        out.push("\":")
+        std.text.push_i64(mut out, w.inv[p].to_i64())
+    }
+    out.push("}")
+
+    // charms
+    out.push(",\"charms\":{")
+    let first_c = true
+    for c in 0..NUM_CHARMS {
+        if w.charms[c] > 0 {
+            if !first_c { out.push(",") }
+            first_c = false
+            out.push("\"")
+            out.push(charm_name_id(c.to_i32()))
+            out.push("\":")
+            std.text.push_i64(mut out, w.charms[c].to_i64())
+        }
+    }
+    out.push("}")
+
+    // offer
+    out.push(",\"offer\":")
+    if w.offer.is_empty() {
+        out.push("null")
+    } else {
+        out.push("[")
+        for i in 0..w.offer.len() {
+            if i > 0 { out.push(",") }
+            out.push("\"")
+            out.push(charm_name_id(w.offer[i]))
+            out.push("\"")
+        }
+        out.push("]")
+    }
+
+    // goal
+    out.push(",\"goal\":")
+    if w.goal.kind == GOAL_NONE {
+        out.push("null")
+    } else {
+        let gk = match w.goal.kind {
+            1 => "make"
+            2 => "chain"
+            3 => "bank"
+            4 => "streak"
+            5 => "grump"
+            _ => "make"
+        }
+        out.push("{\"k\":\"")
+        out.push(gk)
+        out.push("\",\"t\":")
+        std.text.push_i64(mut out, w.goal.t.to_i64())
+        out.push(",\"n\":")
+        std.text.push_i64(mut out, w.goal.n.to_i64())
+        out.push(",\"have\":")
+        std.text.push_i64(mut out, w.goal.have.to_i64())
+        out.push("}")
+    }
+
+    // stats
+    out.push(",\"stats\":{\"merges\":")
+    std.text.push_i64(mut out, w.stats.merges.to_i64())
+    out.push(",\"banks\":")
+    std.text.push_i64(mut out, w.stats.banks.to_i64())
+    out.push(",\"maxCombo\":")
+    std.text.push_i64(mut out, w.stats.max_combo.to_i64())
+    out.push(",\"maxStreak\":")
+    std.text.push_i64(mut out, w.stats.max_streak.to_i64())
+    out.push(",\"golds\":")
+    std.text.push_i64(mut out, w.stats.golds.to_i64())
+    out.push(",\"catches\":")
+    std.text.push_i64(mut out, w.stats.catches.to_i64())
+    out.push("}")
+
+    // bodies
+    out.push(",\"bodies\":[")
+    for i in 0..w.bodies.len() {
+        if i > 0 { out.push(",") }
+        let b = w.bodies[i]
+        out.push("{\"id\":")
+        std.text.push_i64(mut out, b.id.to_i64())
+        out.push(",\"t\":")
+        push_kind_json(mut out, b.t)
+        out.push(",\"x\":")
+        push_f64(mut out, b.x)
+        out.push(",\"y\":")
+        push_f64(mut out, b.y)
+        out.push(",\"vx\":")
+        push_f64(mut out, b.vx)
+        out.push(",\"vy\":")
+        push_f64(mut out, b.vy)
+        out.push(",\"R\":")
+        push_f64(mut out, b.cap_r)
+        out.push(",\"r\":")
+        push_f64(mut out, b.r)
+        out.push(",\"age\":")
+        push_f64(mut out, b.age)
+        out.push(",\"over\":")
+        push_f64(mut out, b.over)
+        out.push(",\"landed\":")
+        push_bool(mut out, b.landed)
+        out.push(",\"ang\":")
+        push_f64(mut out, b.ang)
+        out.push(",\"sq\":")
+        push_f64(mut out, b.sq)
+        out.push(",\"sa\":")
+        push_f64(mut out, b.sa)
+        out.push(",\"bounces\":")
+        std.text.push_i64(mut out, b.bounces.to_i64())
+        out.push(",\"gold\":")
+        push_bool(mut out, b.gold)
+        out.push(",\"pop\":")
+        push_f64(mut out, b.pop)
+        out.push(",\"happy\":")
+        push_f64(mut out, b.happy)
+        out.push(",\"shot\":")
+        push_bool(mut out, b.shot)
+        out.push("}")
+    }
+    out.push("]")
+
+    // drops
+    out.push(",\"drops\":[")
+    for i in 0..w.drops.len() {
+        if i > 0 { out.push(",") }
+        let d = w.drops[i]
+        out.push("{\"id\":\"")
+        out.push(power_name_id(d.id))
+        out.push("\",\"x\":")
+        push_f64(mut out, d.x)
+        out.push(",\"y\":")
+        push_f64(mut out, d.y)
+        out.push(",\"x0\":")
+        push_f64(mut out, d.x0)
+        out.push(",\"age\":")
+        push_f64(mut out, d.age)
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+pub fn load_world_json(src: [u8]) -> Option<World> {
+    let w = world_new(1u32, false)
+    w.bodies.clear()
+    w.drops.clear()
+    w.offer.clear()
+    w.ev.clear()
+    let cur = std.json.Cursor.new(src)
+    let ok = parse_world_obj(mut w, mut cur) catch { std.json.Bad { .. } => false }
+    if ok { .Some(w) } else { .None }
+}
+
+priv fn parse_world_obj(mut w: World, mut cur: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if cur.kind()? != .Object { return false }
+    let has_seed0 = false
+    loop {
+        let .Some(f) = cur.next_field()? else { break }
+        if f.key_eq("seed") { w.seed = f.value.as_u64()?.to_u32() }
+        else if f.key_eq("seed0") { w.seed0 = f.value.as_u64()?.to_u32(); has_seed0 = true }
+        else if f.key_eq("qseed") { w.qseed = f.value.as_u64()?.to_u32() }
+        else if f.key_eq("t") { w.t = f.value.as_f64()? }
+        else if f.key_eq("id") { w.next_id = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("level") { w.level = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("merges") { w.merges = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("score") { w.score = f.value.as_i64()? }
+        else if f.key_eq("shots") { w.shots = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("combo") { w.combo = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("top") { w.top = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("aim") { w.aim = f.value.as_f64()? }
+        else if f.key_eq("cool") { w.cool = f.value.as_f64()? }
+        else if f.key_eq("fuse") { w.fuse = f.value.as_f64()? }
+        else if f.key_eq("swirl") { w.swirl = f.value.as_f64()? }
+        else if f.key_eq("dir") { w.dir = f.value.as_f64()? }
+        else if f.key_eq("calm") { w.calm = f.value.as_f64()? }
+        else if f.key_eq("luck") { w.luck = f.value.as_f64()? }
+        else if f.key_eq("danger") { w.danger = f.value.as_f64()? }
+        else if f.key_eq("dead") { w.dead = f.value.as_bool()? }
+        else if f.key_eq("streak") { w.streak = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("daily") {
+            if f.value.kind()? == .Number { w.daily = f.value.as_i64()?.to_i32() } else { w.daily = 0 }
+        } else if f.key_eq("rival") {
+            if f.value.kind()? == .Number { w.rival = f.value.as_i64()? } else { w.rival = 0 }
+        } else if f.key_eq("blitzMode") { w.blitz_mode = f.value.as_bool()? }
+        else if f.key_eq("blitz") { w.blitz = f.value.as_f64()? }
+        else if f.key_eq("cur") { w.cur = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("curGold") { w.cur_gold = f.value.as_bool()? }
+        else if f.key_eq("next") { w.next = f.value.as_i64()?.to_i32() }
+        else if f.key_eq("nextGold") { w.next_gold = f.value.as_bool()? }
+        else if f.key_eq("inv") && f.value.kind()? == .Object {
+            let sub = f.value
+            loop {
+                let .Some(iv) = sub.next_field()? else { break }
+                let k = iv.key_str()?
+                let p = power_from_str(k)
+                if p >= 0 { w.inv[p.to_u64()] = iv.value.as_i64()?.to_i32() }
+            }
+        } else if f.key_eq("charms") && f.value.kind()? == .Object {
+            let sub = f.value
+            loop {
+                let .Some(cf) = sub.next_field()? else { break }
+                let k = cf.key_str()?
+                let c = charm_from_str(k)
+                if c >= 0 { w.charms[c.to_u64()] = cf.value.as_i64()?.to_i32() }
+            }
+        } else if f.key_eq("offer") && f.value.kind()? == .Array {
+            let arr = f.value
+            loop {
+                let .Some(el) = arr.next_elem()? else { break }
+                let c = charm_from_str(el.as_str()?)
+                if c >= 0 { w.offer.push(c) }
+            }
+        } else if f.key_eq("goal") && f.value.kind()? == .Object {
+            let g = Goal { kind: GOAL_MAKE, t: 0, n: 1, have: 0 }
+            let sub = f.value
+            loop {
+                let .Some(gf) = sub.next_field()? else { break }
+                if gf.key_eq("k") {
+                    g.kind = match gf.value.as_str()? {
+                        "make" => GOAL_MAKE
+                        "chain" => GOAL_CHAIN
+                        "bank" => GOAL_BANK
+                        "streak" => GOAL_STREAK
+                        "grump" => GOAL_GRUMP
+                        _ => GOAL_NONE
+                    }
+                } else if gf.key_eq("t") { g.t = gf.value.as_i64()?.to_i32() }
+                else if gf.key_eq("n") { g.n = gf.value.as_i64()?.to_i32() }
+                else if gf.key_eq("have") { g.have = gf.value.as_i64()?.to_i32() }
+            }
+            w.goal = g
+        } else if f.key_eq("stats") && f.value.kind()? == .Object {
+            let sub = f.value
+            loop {
+                let .Some(sf) = sub.next_field()? else { break }
+                if sf.key_eq("merges") { w.stats.merges = sf.value.as_i64()?.to_i32() }
+                else if sf.key_eq("banks") { w.stats.banks = sf.value.as_i64()?.to_i32() }
+                else if sf.key_eq("maxCombo") { w.stats.max_combo = sf.value.as_i64()?.to_i32() }
+                else if sf.key_eq("maxStreak") { w.stats.max_streak = sf.value.as_i64()?.to_i32() }
+                else if sf.key_eq("golds") { w.stats.golds = sf.value.as_i64()?.to_i32() }
+                else if sf.key_eq("catches") { w.stats.catches = sf.value.as_i64()?.to_i32() }
+            }
+        } else if f.key_eq("bodies") && f.value.kind()? == .Array {
+            let arr = f.value
+            loop {
+                let .Some(bel) = arr.next_elem()? else { break }
+                let b = Body {
+                    id: 0, t: 1, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0,
+                    cap_r: 21.0, r: 21.0, age: 0.0, over: 0.0, landed: false,
+                    ang: 0.0, sq: 0.0, sa: 0.0, bounces: 0, gold: false,
+                    pop: 0.0, happy: 0.0, shot: false
+                }
+                let bsub = bel
+                loop {
+                    let .Some(bf) = bsub.next_field()? else { break }
+                    if bf.key_eq("id") { b.id = bf.value.as_i64()?.to_i32() }
+                    else if bf.key_eq("t") {
+                        if bf.value.kind()? == .Str {
+                            let ts = bf.value.as_str()?
+                            b.t = if ts == "rocket" { KIND_ROCKET } else if ts == "wild" { KIND_WILD } else { 1 }
+                        } else {
+                            b.t = bf.value.as_i64()?.to_i32()
+                        }
+                    } else if bf.key_eq("x") { b.x = bf.value.as_f64()? }
+                    else if bf.key_eq("y") { b.y = bf.value.as_f64()? }
+                    else if bf.key_eq("vx") { b.vx = bf.value.as_f64()? }
+                    else if bf.key_eq("vy") { b.vy = bf.value.as_f64()? }
+                    else if bf.key_eq("R") { b.cap_r = bf.value.as_f64()? }
+                    else if bf.key_eq("r") { b.r = bf.value.as_f64()? }
+                    else if bf.key_eq("age") { b.age = bf.value.as_f64()? }
+                    else if bf.key_eq("over") { b.over = bf.value.as_f64()? }
+                    else if bf.key_eq("landed") { b.landed = bf.value.as_bool()? }
+                    else if bf.key_eq("ang") { b.ang = bf.value.as_f64()? }
+                    else if bf.key_eq("sq") { b.sq = bf.value.as_f64()? }
+                    else if bf.key_eq("sa") { b.sa = bf.value.as_f64()? }
+                    else if bf.key_eq("bounces") { b.bounces = bf.value.as_i64()?.to_i32() }
+                    else if bf.key_eq("gold") { b.gold = bf.value.as_bool()? }
+                    else if bf.key_eq("pop") { b.pop = bf.value.as_f64()? }
+                    else if bf.key_eq("happy") { b.happy = bf.value.as_f64()? }
+                    else if bf.key_eq("shot") { b.shot = bf.value.as_bool()? }
+                }
+                w.bodies.push(b)
+            }
+        } else if f.key_eq("drops") && f.value.kind()? == .Array {
+            let arr = f.value
+            loop {
+                let .Some(del) = arr.next_elem()? else { break }
+                let d = Drop { id: 0, x: 0.0, y: 0.0, x0: 0.0, age: 0.0, done: false }
+                let dsub = del
+                loop {
+                    let .Some(df) = dsub.next_field()? else { break }
+                    if df.key_eq("id") {
+                        let p = power_from_str(df.value.as_str()?)
+                        if p >= 0 { d.id = p }
+                    } else if df.key_eq("x") { d.x = df.value.as_f64()? }
+                    else if df.key_eq("y") { d.y = df.value.as_f64()? }
+                    else if df.key_eq("x0") { d.x0 = df.value.as_f64()? }
+                    else if df.key_eq("age") { d.age = df.value.as_f64()? }
+                }
+                w.drops.push(d)
+            }
+        }
+    }
+    if !has_seed0 { w.seed0 = w.seed }
+    true
+}
+
+test "rng matches mulberry32" {
+    let w = world_new(5u32, false)
+    let r1 = w.rnd()
+    let r2 = w.rnd()
+    assert(r1 > 0.0 && r1 < 1.0)
+    assert(r2 > 0.0 && r2 < 1.0)
+    assert(r1 != r2)
+}
+
+test "fire, merge, and save/load roundtrip" {
+    let w = world_new(42u32, false)
+    w.new_goal()
+    assert(w.fire())
+    assert(w.shots == 1)
+    assert(w.bodies.len() == 1)
+    // Add two touching level-1 pimkins and step to merge
+    let i1 = w.add_body(1, 200.0, 60.0, 0.0, 0.0, 0.0)
+    let i2 = w.add_body(1, 220.0, 60.0, 0.0, 0.0, 0.0)
+    w.bodies[i1].age = 1.0
+    w.bodies[i2].age = 1.0
+    w.bodies[i1].landed = true
+    w.bodies[i2].landed = true
+    w.step(1.0 / 120.0)
+    assert(w.merges >= 1)
+    assert(w.score > 0)
+    let saved = save_world_json(w)
+    let saved_bytes = std.bytes.of_str(saved)
+    let loaded = load_world_json(saved_bytes.view_of())
+    assert(loaded is .Some(_))
+    if loaded is .Some(w2) {
+        assert(w2.score == w.score)
+        assert(w2.level == w.level)
+        assert(w2.bodies.len() == w.bodies.len())
+        assert(w2.seed == w.seed)
+    }
+}

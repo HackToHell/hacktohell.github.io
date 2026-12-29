@@ -1,0 +1,1841 @@
+// Night fairground scene, layout, Verlet balloon strings, particles, and WebGL2 vertex batcher.
+// Builds exact quad (24 B/vert) and instanced balloon (128 B/inst) buffers inside WASM memory
+// and flushes them to the browser WebGL2 context via Host.gl_flush_quads / gl_flush_balls.
+
+pub const MAXQ: u64 = 6000
+pub const MAXB: u64 = 256
+
+pub const KIND_TEX: f32 = 0.0f32
+pub const KIND_SOLID: f32 = 3.0f32
+pub const KIND_DISC: f32 = 4.0f32
+pub const KIND_RING: f32 = 5.0f32
+pub const KIND_GLOW: f32 = 6.0f32
+pub const KIND_LINE: f32 = 7.0f32
+pub const KIND_LIGHT: f32 = 8.0f32
+
+// Fixed O(1) atlas slot layout
+pub const UV_BODY_BASE: u64 = 0
+pub const UV_FACE_BASE: u64 = 12
+pub const UV_EYE_BASE: u64 = 72
+pub const UV_PROP_BASE: u64 = 84
+pub const UV_POWER_BASE: u64 = 96
+pub const UV_SWEAT: u64 = 102
+pub const NUM_UV_SLOTS: u64 = 103
+pub const NUM_GLYPH_SLOTS: u64 = 130
+
+pub const PROP_BARREL: u64 = 0
+pub const PROP_CART: u64 = 1
+pub const PROP_WHEEL: u64 = 2
+pub const PROP_HUB: u64 = 3
+pub const PROP_SWAP: u64 = 4
+pub const PROP_CRATE: u64 = 5
+pub const PROP_CHUTE: u64 = 6
+pub const PROP_PUMPKIN: u64 = 7
+pub const PROP_MOON: u64 = 8
+pub const PROP_LEAF: u64 = 9
+pub const PROP_SPARK: u64 = 10
+pub const PROP_CABIN: u64 = 11
+
+pub const MOOD_N: u64 = 0
+pub const MOOD_B: u64 = 1
+pub const MOOD_H: u64 = 2
+pub const MOOD_X: u64 = 3
+pub const MOOD_S: u64 = 4
+
+pub const COL_PAPER: u32 = 0xffd6f1ffu32
+pub const COL_WHITE: u32 = 0xffffffffu32
+pub const COL_INK: u32 = 0xff30181du32
+pub const COL_SHADE: u32 = 0x47200a0du32
+pub const COL_NONE: u32 = 0x00200a0du32
+
+pub fn rgba_u32(r: u32, g: u32, b: u32, a_f: f64) -> u32 {
+    let ai = std.f64.floor(a_f * 255.0 + 0.5).to_i32()
+    let clamped = if ai < 0 { 0u32 } else if ai > 255 { 255u32 } else { ai.to_u32() }
+    (clamped << 24u32) | (b << 16u32) | (g << 8u32) | r
+}
+
+pub fn hex_rgba(hex: u32, a_f: f64) -> u32 {
+    let r = (hex >> 16u32) & 255u32
+    let g = (hex >> 8u32) & 255u32
+    let b = hex & 255u32
+    rgba_u32(r, g, b, a_f)
+}
+
+pub fn with_alpha(c: u32, k: f64) -> u32 {
+    let orig_a = ((c >> 24u32) & 255u32).to_f64()
+    let na = std.f64.round(orig_a * k).to_i32()
+    let ca = if na < 0 { 0u32 } else if na > 255 { 255u32 } else { na.to_u32() }
+    (c & 0x00ff_ffffu32) | (ca << 24u32)
+}
+
+pub fn blend_col(a: u32, b: u32, k: f64) -> u32 {
+    let r0 = (a & 255u32).to_f64()
+    let g0 = ((a >> 8u32) & 255u32).to_f64()
+    let b0 = ((a >> 16u32) & 255u32).to_f64()
+    let a0 = ((a >> 24u32) & 255u32).to_f64()
+    let r1 = (b & 255u32).to_f64()
+    let g1 = ((b >> 8u32) & 255u32).to_f64()
+    let b1 = ((b >> 16u32) & 255u32).to_f64()
+    let a1 = ((b >> 24u32) & 255u32).to_f64()
+    let r = std.f64.round(r0 + (r1 - r0) * k).to_u32() & 255u32
+    let g = std.f64.round(g0 + (g1 - g0) * k).to_u32() & 255u32
+    let bl = std.f64.round(b0 + (b1 - b0) * k).to_u32() & 255u32
+    let al = std.f64.round(a0 + (a1 - a0) * k).to_u32() & 255u32
+    (al << 24u32) | (bl << 16u32) | (g << 8u32) | r
+}
+
+pub fn half_bits(v: f32) -> u32 {
+    if v == 0.0f32 { return 0u32 }
+    let x = v.to_bits()
+    let e = ((x >> 23u32) & 255u32).to_i32() - 112
+    if e <= 0 { 0u32 } else { (e.to_u32() << 10u32) | ((x >> 13u32) & 1023u32) }
+}
+
+pub fn pack_kp(k: f32, p: f32) -> u32 {
+    half_bits(k) | (half_bits(p) << 16u32)
+}
+
+pub fn cast_color(t: i32) -> u32 {
+    match t {
+        0 => hex_rgba(0x918ca0u32, 1.0)
+        1 => hex_rgba(0xf7c440u32, 1.0)
+        2 => hex_rgba(0xf394a9u32, 1.0)
+        3 => hex_rgba(0x4fc2b4u32, 1.0)
+        4 => hex_rgba(0xab98deu32, 1.0)
+        5 => hex_rgba(0x93c455u32, 1.0)
+        6 => hex_rgba(0xe64c3fu32, 1.0)
+        7 => hex_rgba(0xb67d4fu32, 1.0)
+        8 => hex_rgba(0xdbe6ecu32, 1.0)
+        9 => hex_rgba(0x8052c6u32, 1.0)
+        10 => hex_rgba(0x426dc9u32, 1.0)
+        11 => hex_rgba(0xf78c2du32, 1.0)
+        _ => hex_rgba(0xffd35au32, 1.0)
+    }
+}
+
+pub fn cast_name(t: i32) -> str {
+    match t {
+        0 => "Grump"
+        1 => "Pip"
+        2 => "Momo"
+        3 => "Fizz"
+        4 => "Mittens"
+        5 => "Gus"
+        6 => "Dot"
+        7 => "Bruno"
+        8 => "Nimbus"
+        9 => "Ziggy"
+        10 => "Duchess"
+        11 => "King Pimkin"
+        _ => "Pimkin"
+    }
+}
+
+pub fn cast_bio(t: i32) -> str {
+    match t {
+        0 => "Will not merge with anyone."
+        1 => "Fresh out of the seed packet."
+        2 => "Hops first, looks later."
+        3 => "Made of about 90% burp."
+        4 => "Knocked it off the shelf on purpose."
+        5 => "Hums one long note all day."
+        6 => "Smells of jam. Is not jam."
+        7 => "Awake for lunch and not much else."
+        8 => "Cries a little, waters the garden."
+        9 => "One eye, no depth perception."
+        10 => "Would like the ceiling polished."
+        11 => "The biggest, roundest and first of the name."
+        _ => ""
+    }
+}
+
+pub fn has_pupils(t: i32) -> bool {
+    t == 3 || t == 4 || t == 5 || t == 8 || t == 9
+}
+
+pub fn prop_size(p: u64) -> (f64, f64) {
+    match p {
+        0 => (64.0, 84.0)
+        1 => (148.0, 32.0)
+        2 => (32.0, 32.0)
+        3 => (34.0, 34.0)
+        4 => (24.0, 24.0)
+        5 => (44.0, 44.0)
+        6 => (72.0, 44.0)
+        7 => (46.0, 44.0)
+        8 => (104.0, 104.0)
+        9 => (16.0, 16.0)
+        10 => (16.0, 16.0)
+        _ => (20.0, 20.0)
+    }
+}
+
+pub fn theme_of(w: World) -> i32 {
+    if w.blitz_mode { 4 }
+    else if w.level >= 10 { 3 }
+    else if w.level >= 7 { 2 }
+    else if w.level >= 4 { 1 }
+    else { 0 }
+}
+
+fn sky_palette_hex(th: i32, idx: u64) -> u32 {
+    match th {
+        0 => match idx {
+            0 => 0x1c2a52u32, 1 => 0x29406bu32, 2 => 0x3f5f82u32, 3 => 0x7c7f93u32, 4 => 0xd99a72u32,
+            5 => 0x4a5377u32, 6 => 0x8c5670u32, 7 => 0xc9a78fu32, 8 => 0x2f4a55u32, 9 => 0x213844u32,
+            10 => 0x4f7a45u32, 11 => 0x3a6239u32, 12 => 0x264a33u32, 13 => 0x5e2140u32, 14 => 0x7a2c49u32,
+            15 => 0xe64c3fu32, 16 => 0xfff1d6u32, 17 => 0xf7e3b2u32, _ => 0x3a4470u32
+        }
+        1 => match idx {
+            0 => 0x141d42u32, 1 => 0x1e2f5cu32, 2 => 0x2f4777u32, 3 => 0x574f83u32, 4 => 0x94648cu32,
+            5 => 0x363d6bu32, 6 => 0x6d4a7cu32, 7 => 0xa78babu32, 8 => 0x26385au32, 9 => 0x192945u32,
+            10 => 0x3f6b52u32, 11 => 0x2d5445u32, 12 => 0x1d3d38u32, 13 => 0x3b1f4du32, 14 => 0x51295eu32,
+            15 => 0xd94863u32, 16 => 0xfbe6cfu32, 17 => 0xdfe3f2u32, _ => 0x2c3565u32
+        }
+        2 => match idx {
+            0 => 0x0e2036u32, 1 => 0x143450u32, 2 => 0x1d5068u32, 3 => 0x2f7478u32, 4 => 0x6ba392u32,
+            5 => 0x22505eu32, 6 => 0x2f6f75u32, 7 => 0x8dbfaeu32, 8 => 0x17404au32, 9 => 0x0f2c37u32,
+            10 => 0x3b7a5du32, 11 => 0x296049u32, 12 => 0x184439u32, 13 => 0x123c50u32, 14 => 0x185066u32,
+            15 => 0x54c5b7u32, 16 => 0xfff1d6u32, 17 => 0xc9f0ddu32, _ => 0x1a4557u32
+        }
+        3 => match idx {
+            0 => 0x2a1430u32, 1 => 0x4a1f3au32, 2 => 0x7c3240u32, 3 => 0xb9543cu32, 4 => 0xf09a46u32,
+            5 => 0x6d3040u32, 6 => 0x9c4038u32, 7 => 0xe0a262u32, 8 => 0x47242fu32, 9 => 0x331a27u32,
+            10 => 0x75692fu32, 11 => 0x584e2bu32, 12 => 0x3a3326u32, 13 => 0x4d1a2au32, 14 => 0x6d2532u32,
+            15 => 0xf78c2du32, 16 => 0xffe9bdu32, 17 => 0xffc36bu32, _ => 0x5a2839u32
+        }
+        _ => match idx {
+            0 => 0x1d1245u32, 1 => 0x35195fu32, 2 => 0x5c2475u32, 3 => 0x96326fu32, 4 => 0xe8625cu32,
+            5 => 0x50235fu32, 6 => 0x8f2f72u32, 7 => 0xe08a86u32, 8 => 0x33184du32, 9 => 0x24123au32,
+            10 => 0x3f6a63u32, 11 => 0x2e514fu32, 12 => 0x203a3du32, 13 => 0x2b1656u32, 14 => 0x40206eu32,
+            15 => 0xefb43cu32, 16 => 0xfff1d6u32, 17 => 0xffd0a8u32, _ => 0x431f58u32
+        }
+    }
+}
+
+fn sky_moon_rgb(th: i32) -> (f64, f64, f64) {
+    match th {
+        0 => (1.0, 0.85, 0.6)
+        1 => (0.8, 0.85, 1.0)
+        2 => (0.65, 1.0, 0.9)
+        3 => (1.0, 0.7, 0.35)
+        _ => (1.0, 0.6, 0.75)
+    }
+}
+
+@derive(Copy)
+pub struct Layout {
+    pub s: f64
+    pub u: f64
+    pub wide: bool
+    pub ox: f64
+    pub oy: f64
+    pub vw: f64
+    pub vh: f64
+    pub l: f64
+    pub r: f64
+    pub t: f64
+    pub b: f64
+}
+
+pub fn compute_layout(vw: f64, vh: f64, safe_t: f64, safe_b: f64) -> Layout {
+    let wide = vh < 540.0 && vw > vh * 1.35
+    let u = 1.0
+    let s = 1.0
+    for _ in 0..4 {
+        let top = safe_t + (if wide { 4.0 } else { 54.0 * u })
+        let bottom = safe_b + (if wide { 4.0 } else { 80.0 * u })
+        let sx = vw / W
+        let sy = (vh - top - bottom) / (H + 2.0 + 38.0)
+        let m = if sx < sy { sx } else { sy }
+        s = if m > 1.6 { 1.6 } else { m }
+        let nu = s * 0.94
+        u = if nu < 1.0 { 1.0 } else if nu > 1.35 { 1.35 } else { nu }
+    }
+    let top = safe_t + (if wide { 4.0 } else { 54.0 * u }) + 38.0 * s
+    let bottom = safe_b + (if wide { 4.0 } else { 80.0 * u })
+    let ox = (vw - W * s) / 2.0
+    let spare = vh - top - bottom - (H + 2.0) * s
+    let sp35 = spare * 0.35
+    let oy = top + (if sp35 > 26.0 { 26.0 } else { sp35 })
+    Layout {
+        s, u, wide, ox, oy, vw, vh,
+        l: -ox / s, r: (vw - ox) / s, t: -oy / s, b: (vh - oy) / s
+    }
+}
+
+@derive(Copy)
+pub struct UvRect {
+    pub has: bool
+    pub u0: f32
+    pub v0: f32
+    pub uw: f32
+    pub vh: f32
+    pub page: u32
+}
+
+@derive(Copy)
+pub struct GlyphInfo {
+    pub has: bool
+    pub adv: f32
+    pub gu0: f32
+    pub gv0: f32
+    pub guw: f32
+    pub gvh: f32
+    pub ou0: f32
+    pub ov0: f32
+    pub ouw: f32
+    pub ovh: f32
+}
+
+@derive(Copy)
+pub struct Particle {
+    pub x: f64
+    pub y: f64
+    pub vx: f64
+    pub vy: f64
+    pub r: f64
+    pub rot: f64
+    pub vr: f64
+    pub c: u32
+    pub l: f64
+    pub s: f64
+    pub ring: f64
+    pub puff: f64
+    pub smoke: bool
+    pub star: bool
+}
+
+@derive(Copy)
+pub struct FloatText {
+    pub x: f64
+    pub y: f64
+    pub z: f64
+    pub c: u32
+    pub l: f64
+    pub l0: f64
+    pub text_id: u64
+}
+
+@derive(Copy)
+pub struct Bolt {
+    pub x: f64
+    pub y: f64
+    pub tx: f64
+    pub ty: f64
+    pub l: f64
+}
+
+@derive(Copy)
+pub struct SwapAnim {
+    pub active: bool
+    pub t: f64
+    pub to_cart: i32
+    pub to_cart_gold: bool
+    pub to_muz: i32
+    pub to_muz_gold: bool
+}
+
+@derive(Copy)
+pub struct Beam {
+    pub active: bool
+    pub x: f64
+    pub y: f64
+    pub a: f64
+    pub l: f64
+}
+
+@derive(Copy)
+pub struct PrevSnap {
+    pub id: i32
+    pub x: f64
+    pub y: f64
+    pub r: f64
+    pub ang: f64
+}
+
+pub struct BalloonString {
+    pub id: i32
+    // 6 nodes x 4 floats (x, y, px, py) = 24 floats
+    pub data: Vec<f64>
+}
+
+pub struct DrawBody {
+    pub body_idx: u64
+    pub id: i32
+    pub t: i32
+    pub landed: bool
+    pub x: f64
+    pub y: f64
+    pub r: f64
+    pub ang: f64
+    pub con_len: u64
+    pub con: Vec<f64>
+}
+
+pub struct SceneState {
+    pub calm: bool
+    pub pal: Vec<u32>
+    pub moon_r: f64
+    pub moon_g: f64
+    pub moon_b: f64
+    pub warm_a: f64
+    pub wheel: f64
+    pub now: f64
+    pub px: f64
+    pub calls: u32
+    pub rng_state: u32
+    pub prev: Vec<PrevSnap>
+    pub strings: Vec<BalloonString>
+    pub atlas: Vec<UvRect>
+    pub glyphs: Vec<GlyphInfo>
+    // Quad batcher: 6 u32s per vertex, 4 vertices per quad
+    pub qv: Vec<u32>
+    pub qn: u64
+    // Balloon batcher: 32 f32s per instance
+    pub bf: Vec<f32>
+    pub bn: u64
+    // Scratch point buffer for lines
+    pub pts: Vec<f64>
+    // Text strings storage for FloatText
+    pub text_pool: Vec<str>
+}
+
+pub fn scene_new(calm: bool) -> SceneState {
+    let pal = Vec.filled(19, 0u32)
+    for i in 0..19 {
+        pal[i] = hex_rgba(sky_palette_hex(0, i), 1.0)
+    }
+    let (mr, mg, mb) = sky_moon_rgb(0)
+    let empty_uv = UvRect { has: false, u0: 0.0f32, v0: 0.0f32, uw: 0.0f32, vh: 0.0f32, page: 0u32 }
+    let empty_gl = GlyphInfo {
+        has: false, adv: 0.3f32,
+        gu0: 0.0f32, gv0: 0.0f32, guw: 0.0f32, gvh: 0.0f32,
+        ou0: 0.0f32, ov0: 0.0f32, ouw: 0.0f32, ovh: 0.0f32
+    }
+    SceneState {
+        calm
+        pal
+        moon_r: mr
+        moon_g: mg
+        moon_b: mb
+        warm_a: 0.5
+        wheel: 0.0
+        now: 0.0
+        px: 1.0
+        calls: 0
+        rng_state: 1337u32
+        prev: Vec.with_capacity(64)
+        strings: Vec.with_capacity(64)
+        atlas: Vec.filled(NUM_UV_SLOTS, empty_uv)
+        glyphs: Vec.filled(NUM_GLYPH_SLOTS, empty_gl)
+        qv: Vec.filled(MAXQ * 4 * 6, 0u32)
+        qn: 0
+        bf: Vec.filled(MAXB * 32, 0.0f32)
+        bn: 0
+        pts: Vec.with_capacity(64)
+        text_pool: Vec.with_capacity(64)
+    }
+}
+
+fn scene_hash(n: f64) -> f64 {
+    let x = std.f64.sin(n * 127.1) * 43758.5453
+    x - std.f64.floor(x)
+}
+
+fn scene_wave(x: f64, a: f64, b: f64) -> f64 {
+    std.f64.sin(x * 0.0125 + b) * a + std.f64.sin(x * 0.031 + b * 2.3) * a * 0.35
+}
+
+fn glyph_slot(cp: u32) -> i32 {
+    if cp < 128u32 { cp.to_i32() }
+    else if cp == 215u32 { 128 } // ×
+    else if cp == 8594u32 { 129 } // →
+    else { -1 }
+}
+
+pub fn SceneState.rand(mut s: SceneState) -> f64 {
+    let (ns, v) = next_rand(s.rng_state)
+    s.rng_state = ns
+    v
+}
+
+pub fn SceneState.register_uv(mut s: SceneState, slot: u64, u0: f32, v0: f32, uw: f32, vh: f32, page: u32) {
+    if slot < NUM_UV_SLOTS {
+        s.atlas[slot] = UvRect { has: true, u0, v0, uw, vh, page }
+    }
+}
+
+pub fn SceneState.register_glyph(
+    mut s: SceneState, cp: u32, adv: f32,
+    gu0: f32, gv0: f32, guw: f32, gvh: f32,
+    ou0: f32, ov0: f32, ouw: f32, ovh: f32
+) {
+    let idx = glyph_slot(cp)
+    if idx >= 0 && idx.to_u64() < NUM_GLYPH_SLOTS {
+        s.glyphs[idx.to_u64()] = GlyphInfo { has: guw > 0.0f32, adv, gu0, gv0, guw, gvh, ou0, ov0, ouw, ovh }
+    }
+}
+
+pub fn SceneState.snap(mut s: SceneState, w: World) {
+    s.prev.clear()
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        s.prev.push(PrevSnap { id: b.id, x: b.x, y: b.y, r: b.r, ang: b.ang })
+    }
+}
+
+pub fn SceneState.find_prev(s: SceneState, id: i32) -> i32 {
+    for i in 0..s.prev.len() {
+        if s.prev[i].id == id { return i.to_i32() }
+    }
+    -1
+}
+
+pub fn SceneState.set_theme(mut s: SceneState, th: i32, k: f64) {
+    for i in 0..19 {
+        let to = hex_rgba(sky_palette_hex(th, i), 1.0)
+        if k >= 1.0 {
+            s.pal[i] = to
+        } else {
+            let bl = blend_col(s.pal[i], to, k)
+            s.pal[i] = if bl == s.pal[i] { to } else { bl }
+        }
+    }
+    let (mr, mg, mb) = sky_moon_rgb(th)
+    let ck = if k > 1.0 { 1.0 } else { k }
+    s.moon_r += (mr - s.moon_r) * ck
+    s.moon_g += (mg - s.moon_g) * ck
+    s.moon_b += (mb - s.moon_b) * ck
+}
+
+// ---- Batcher primitives ----
+
+pub fn SceneState.flush_quads(mut s: SceneState) needs { Host } {
+    if s.qn == 0 { return }
+    let n_u32 = s.qn * 6
+    let quads = (s.qn / 4).to_u32()
+    Host.gl_flush_quads(s.qv[0..n_u32], quads)
+    s.qn = 0
+    s.calls += 1
+}
+
+pub fn SceneState.flush_balls(mut s: SceneState) needs { Host } {
+    if s.bn == 0 { return }
+    let n_f32 = s.bn * 32
+    Host.gl_flush_balls(
+        s.bf[0..n_f32], s.bn.to_u32(),
+        s.moon_r.to_f32(), s.moon_g.to_f32(), s.moon_b.to_f32(), 0.7f32,
+        1.0f32, 0.62f32, 0.3f32, s.warm_a.to_f32()
+    )
+    s.bn = 0
+    s.calls += 1
+}
+
+fn SceneState.push_v(mut s: SceneState, x: f64, y: f64, u: f64, v: f64, c: u32, k: u32) {
+    let o = s.qn * 6
+    s.qv[o] = x.to_f32().to_bits()
+    s.qv[o + 1] = y.to_f32().to_bits()
+    s.qv[o + 2] = u.to_f32().to_bits()
+    s.qv[o + 3] = v.to_f32().to_bits()
+    s.qv[o + 4] = c
+    s.qv[o + 5] = k
+    s.qn += 1
+}
+
+fn SceneState.room(mut s: SceneState) needs { Host } {
+    if s.bn > 0 { s.flush_balls() }
+    if s.qn + 4 > MAXQ * 4 { s.flush_quads() }
+}
+
+pub fn SceneState.quad(
+    mut s: SceneState,
+    x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64,
+    u0: f64, v0: f64, u1: f64, v1: f64, c: u32, k: u32, c2: u32
+) needs { Host } {
+    s.room()
+    s.push_v(x0, y0, u0, v0, c, k)
+    s.push_v(x1, y1, u1, v0, c, k)
+    s.push_v(x2, y2, u0, v1, c2, k)
+    s.push_v(x3, y3, u1, v1, c2, k)
+}
+
+pub fn SceneState.rect(mut s: SceneState, x: f64, y: f64, w: f64, h: f64, c: u32, c2: u32) needs { Host } {
+    s.quad(x, y, x + w, y, x, y + h, x + w, y + h, 0.0, 0.0, 1.0, 1.0, c, pack_kp(KIND_SOLID, 0.0f32), c2)
+}
+
+pub fn SceneState.shape(mut s: SceneState, kind: f32, x: f64, y: f64, rx: f64, ry: f64, c: u32, p: f32) needs { Host } {
+    s.quad(x - rx, y - ry, x + rx, y - ry, x - rx, y + ry, x + rx, y + ry, -1.0, -1.0, 1.0, 1.0, c, pack_kp(kind, p), c)
+}
+
+pub fn SceneState.disc(mut s: SceneState, x: f64, y: f64, r: f64, c: u32) needs { Host } {
+    s.shape(KIND_DISC, x, y, r, r, c, 0.0f32)
+}
+
+pub fn SceneState.glow(mut s: SceneState, x: f64, y: f64, r: f64, c: u32) needs { Host } {
+    s.shape(KIND_GLOW, x, y, r, r, c, 0.0f32)
+}
+
+pub fn SceneState.ring(mut s: SceneState, x: f64, y: f64, r: f64, w: f64, c: u32) needs { Host } {
+    let ro = r + w / 2.0
+    let prm = ((r - w / 2.0) / ro).to_f32()
+    s.shape(KIND_RING, x, y, ro, ro, c, prm)
+}
+
+pub fn SceneState.tri(mut s: SceneState, x0: f64, y0: f64, x1: f64, y1: f64, x2: f64, y2: f64, c: u32) needs { Host } {
+    s.quad(x0, y0, x1, y1, x2, y2, x2, y2, 0.0, 0.0, 0.0, 0.0, c, pack_kp(KIND_SOLID, 0.0f32), c)
+}
+
+pub fn SceneState.sprite_uv(mut s: SceneState, uv: UvRect, x: f64, y: f64, sx: f64, sy: f64, a: f64, c: u32) needs { Host } {
+    if !uv.has { return }
+    let ca = std.f64.cos(a)
+    let sa = std.f64.sin(a)
+    let hx = sx / 2.0
+    let hy = sy / 2.0
+    let ax = ca * hx
+    let ay = sa * hx
+    let bx = -sa * hy
+    let by = ca * hy
+    let u0 = uv.u0.to_f64()
+    let v0 = uv.v0.to_f64()
+    let u1 = (uv.u0 + uv.uw).to_f64()
+    let v1 = (uv.v0 + uv.vh).to_f64()
+    let pk = pack_kp(uv.page.to_f32(), 0.0f32)
+    s.quad(
+        x - ax - bx, y - ay - by,
+        x + ax - bx, y + ay - by,
+        x - ax + bx, y - ay + by,
+        x + ax + bx, y + ay + by,
+        u0, v0, u1, v1, c, pk, c
+    )
+}
+
+pub fn SceneState.sprite(mut s: SceneState, slot: u64, x: f64, y: f64, sx: f64, sy: f64, a: f64, c: u32) needs { Host } {
+    if slot >= NUM_UV_SLOTS { return }
+    let uv = s.atlas[slot]
+    s.sprite_uv(uv, x, y, sx, sy, a, c)
+}
+
+pub fn SceneState.prop(mut s: SceneState, prop_id: u64, x: f64, y: f64, a: f64, kx: f64, ky: f64, c: u32) needs { Host } {
+    let (pw, ph) = prop_size(prop_id)
+    s.sprite(UV_PROP_BASE + prop_id, x, y, pw * kx, ph * ky, a, c)
+}
+
+pub fn SceneState.line_pts(mut s: SceneState, pts: [f64], w: f64, c: u32, dash_on: f64, dash_off: f64, closed: bool) needs { Host } {
+    let n = pts.len() / 2
+    if n < 2 { return }
+    let min_w = 1.4 / s.px
+    let hw = (if w > min_w { w } else { min_w }) / 2.0
+    let dashed = dash_on > 0.0
+    let period = dash_on + dash_off
+    let run = 0.0
+    let kl = pack_kp(KIND_LINE, 0.0f32)
+    for i in 0..(n - 1) {
+        let x0 = pts[i * 2]
+        let y0 = pts[i * 2 + 1]
+        let x1 = pts[i * 2 + 2]
+        let y1 = pts[i * 2 + 3]
+        let dx = x1 - x0
+        let dy = y1 - y0
+        let l = std.f64.hypot(dx, dy)
+        if l < 1e-4 { continue }
+        let ux = dx / l
+        let uy = dy / l
+        let nx = -uy * hw
+        let ny = ux * hw
+        if !dashed {
+            let pad = if hw * 0.3 < 0.4 { hw * 0.3 } else { 0.4 }
+            let ax = x0 - ux * pad
+            let ay = y0 - uy * pad
+            let bx = x0 + ux * (l + pad)
+            let by = y0 + uy * (l + pad)
+            s.quad(ax + nx, ay + ny, bx + nx, by + ny, ax - nx, ay - ny, bx - nx, by - ny, 0.0, 1.0, 1.0, -1.0, c, kl, c)
+        } else {
+            let rem = run - std.f64.floor(run / period) * period
+            let a = -rem
+            while a < l {
+                let s0 = if a > 0.0 { a } else { 0.0 }
+                let e0 = if a + dash_on < l { a + dash_on } else { l }
+                if e0 > s0 {
+                    let ax = x0 + ux * s0
+                    let ay = y0 + uy * s0
+                    let bx = x0 + ux * e0
+                    let by = y0 + uy * e0
+                    s.quad(ax + nx, ay + ny, bx + nx, by + ny, ax - nx, ay - ny, bx - nx, by - ny, 0.0, 1.0, 1.0, -1.0, c, kl, c)
+                }
+                a += period
+            }
+            run += l
+        }
+    }
+    if !dashed && !closed && w > 2.5 {
+        s.disc(pts[0], pts[1], hw, c)
+        s.disc(pts[n * 2 - 2], pts[n * 2 - 1], hw, c)
+    }
+}
+
+pub fn SceneState.arc(mut s: SceneState, x: f64, y: f64, r: f64, a0: f64, a1: f64, w: f64, c: u32, dash_on: f64, dash_off: f64) needs { Host } {
+    let span = std.f64.abs(a1 - a0)
+    let sr = std.f64.sqrt(if r > 0.0 { r } else { 0.0 }) * 1.6
+    let seg_f = span * (if sr > 5.0 { sr } else { 5.0 })
+    let n_i = std.f64.ceil(seg_f).to_i32()
+    let n = (if n_i < 3 { 3 } else { n_i }).to_u64()
+    let p: Vec<f64> = Vec.with_capacity((n + 1) * 2)
+    for i in 0..=n {
+        let a = a0 + (a1 - a0) * i.to_f64() / n.to_f64()
+        p.push(x + std.f64.cos(a) * r)
+        p.push(y + std.f64.sin(a) * r)
+    }
+    s.line_pts(p.view_of(), w, c, dash_on, dash_off, span > 6.28)
+}
+
+pub fn SceneState.text_width(s: SceneState, txt: str, z: f64) -> f64 {
+    let w = 0.0
+    for ch in txt.chars() {
+        let cp: u32 = ch
+        let sl = glyph_slot(cp)
+        let adv = if sl >= 0 && sl.to_u64() < NUM_GLYPH_SLOTS && s.glyphs[sl.to_u64()].adv > 0.0f32 {
+            s.glyphs[sl.to_u64()].adv.to_f64()
+        } else {
+            0.3
+        }
+        w += adv * z
+    }
+    w
+}
+
+pub fn SceneState.draw_text(mut s: SceneState, txt: str, x: f64, y: f64, z: f64, c: u32, ink: u32, align: f64) needs { Host } {
+    let w = s.text_width(txt, z)
+    for pass in 0..2 {
+        let outline = pass == 0
+        let cx = x - w * align
+        for ch in txt.chars() {
+            let cp: u32 = ch
+            let sl = glyph_slot(cp)
+            let has_g = sl >= 0 && sl.to_u64() < NUM_GLYPH_SLOTS
+            let adv = if has_g && s.glyphs[sl.to_u64()].adv > 0.0f32 {
+                s.glyphs[sl.to_u64()].adv.to_f64()
+            } else {
+                0.3
+            }
+            let a = adv * z
+            if cp != 32u32 && has_g && s.glyphs[sl.to_u64()].has {
+                let g = s.glyphs[sl.to_u64()]
+                let uv = if outline {
+                    UvRect { has: true, u0: g.ou0, v0: g.ov0, uw: g.ouw, vh: g.ovh, page: 2u32 }
+                } else {
+                    UvRect { has: true, u0: g.gu0, v0: g.gv0, uw: g.guw, vh: g.gvh, page: 2u32 }
+                }
+                s.sprite_uv(uv, cx + a / 2.0, y - z * 0.32, a + z * 0.36, z * 1.34, 0.0, if outline { ink } else { c })
+            }
+            cx += a
+        }
+    }
+}
+
+// ---- Instanced balloons ----
+
+fn SceneState.push_ball_layer(
+    mut s: SceneState,
+    x: f64, y: f64, r: f64, rot: f64, sq: f64, sa: f64,
+    kind: f32, alpha: f64, has_uv: bool, uv: UvRect,
+    con: [f64], con_len: u64,
+    gold: f64, ox: f64, oy: f64, flash: f64
+) needs { Host } {
+    if s.qn > 0 { s.flush_quads() }
+    if s.bn >= MAXB { s.flush_balls() }
+    let o = s.bn * 32
+    s.bf[o] = x.to_f32()
+    s.bf[o + 1] = y.to_f32()
+    s.bf[o + 2] = r.to_f32()
+    s.bf[o + 3] = rot.to_f32()
+    s.bf[o + 4] = sq.to_f32()
+    s.bf[o + 5] = sa.to_f32()
+    s.bf[o + 6] = kind
+    s.bf[o + 7] = alpha.to_f32()
+    if has_uv {
+        s.bf[o + 8] = uv.u0
+        s.bf[o + 9] = uv.v0
+        s.bf[o + 10] = uv.uw
+        s.bf[o + 11] = uv.vh
+    } else {
+        s.bf[o + 8] = 0.0f32
+        s.bf[o + 9] = 0.0f32
+        s.bf[o + 10] = 0.0f32
+        s.bf[o + 11] = 0.0f32
+    }
+    let ci: u64 = 0
+    while ci < 16 {
+        if ci < con_len {
+            s.bf[o + 12 + ci] = con[ci].to_f32()
+            s.bf[o + 13 + ci] = con[ci + 1].to_f32()
+        } else {
+            s.bf[o + 12 + ci] = 0.0f32
+            s.bf[o + 13 + ci] = 9.0f32
+        }
+        ci += 2
+    }
+    s.bf[o + 28] = gold.to_f32()
+    s.bf[o + 29] = ox.to_f32()
+    s.bf[o + 30] = oy.to_f32()
+    s.bf[o + 31] = flash.to_f32()
+    s.bn += 1
+}
+
+pub fn SceneState.pimkin(
+    mut s: SceneState,
+    t: i32, x: f64, y: f64, r_in: f64,
+    rot: f64, sq: f64, sa: f64, con: [f64], con_len: u64,
+    gold: f64, lx: f64, ly: f64, mood: u64, flash: f64, shadow: f64
+) needs { Host } {
+    if t < 0 || t > KING { return }
+    let r = r_in * 1.03
+    let tu = t.to_u64()
+    let empty_uv = UvRect { has: false, u0: 0.0f32, v0: 0.0f32, uw: 0.0f32, vh: 0.0f32, page: 0u32 }
+    if shadow > 0.0 {
+        s.push_ball_layer(x + r * 0.06, y + r * 0.13, r, 0.0, sq, sa, 3.0f32, shadow, false, empty_uv, con, con_len, 0.0, 0.0, 0.0, 0.0)
+    }
+    let uv_b = s.atlas[UV_BODY_BASE + tu]
+    s.push_ball_layer(x, y, r, rot, sq, sa, 0.0f32, 1.0, uv_b.has, uv_b, con, con_len, gold, 0.0, 0.0, flash)
+    let uv_f = s.atlas[UV_FACE_BASE + tu * 5 + mood]
+    s.push_ball_layer(x, y, r, rot, sq, sa, 1.0f32, 1.0, uv_f.has, uv_f, con, con_len, 0.0, lx * 0.035, ly * 0.03, flash)
+    if mood == MOOD_N && has_pupils(t) {
+        let uv_e = s.atlas[UV_EYE_BASE + tu]
+        s.push_ball_layer(x, y, r, rot, sq, sa, 1.0f32, 1.0, uv_e.has, uv_e, con, con_len, 0.0, lx * 0.1, ly * 0.08, flash)
+    }
+}
+
+// ---- Fairground scene drawing ----
+
+fn SceneState.strip(mut s: SceneState, l: Layout, y: f64, col: u32, amp: f64, ph: f64, lift: f64) needs { Host } {
+    let span = l.r - l.l
+    let n = std.f64.ceil(span / 26.0).to_u64()
+    if n == 0 { return }
+    let dx = span / n.to_f64()
+    let ks = pack_kp(KIND_SOLID, 0.0f32)
+    for i in 0..n {
+        let x0 = l.l + i.to_f64() * dx
+        let x1 = x0 + dx
+        let y0 = y + scene_wave(x0, amp, ph)
+        let y1 = y + scene_wave(x1, amp, ph)
+        if lift > 0.0 {
+            s.quad(x0, y0 - lift, x1, y1 - lift, x0, y0 + 1.0, x1, y1 + 1.0, 0.0, 0.0, 1.0, 1.0, COL_NONE, ks, COL_SHADE)
+        }
+        s.quad(x0, y0, x1, y1, x0, l.b, x1, l.b, 0.0, 0.0, 1.0, 1.0, col, ks, col)
+    }
+}
+
+fn SceneState.tent(mut s: SceneState, x: f64, y: f64, w: f64, h: f64, ca: u32, cb: u32) needs { Host } {
+    let e = w * 0.56
+    let ks = pack_kp(KIND_SOLID, 0.0f32)
+    for i in 0..6 {
+        let u0 = i.to_f64() / 6.0 * 2.0 - 1.0
+        let u1 = (i + 1).to_f64() / 6.0 * 2.0 - 1.0
+        let c = if i % 2 != 0 { ca } else { cb }
+        let ex0 = x + u0 * e
+        let ex1 = x + u1 * e
+        s.quad(x + u0 * w * 0.5, y - h * 0.5, x + u1 * w * 0.5, y - h * 0.5, x + u0 * w * 0.5, y, x + u1 * w * 0.5, y, 0.0, 0.0, 1.0, 1.0, c, ks, c)
+        s.tri(x, y - h, ex0, y - h * 0.48, ex1, y - h * 0.48, c)
+        s.tri(ex0, y - h * 0.49, ex1, y - h * 0.49, (ex0 + ex1) / 2.0, y - h * 0.4, c)
+    }
+    s.tri(x - w * 0.1, y, x + w * 0.1, y, x, y - h * 0.36, COL_SHADE)
+    let lp: Vec<f64> = Vec.with_capacity(4)
+    lp.push(x); lp.push(y - h); lp.push(x); lp.push(y - h - 9.0)
+    s.line_pts(lp.view_of(), 1.2, ca, 0.0, 0.0, false)
+    s.tri(x, y - h - 9.0, x + 9.0, y - h - 6.0, x, y - h - 3.0, cb)
+}
+
+fn SceneState.aurora(mut s: SceneState, l: Layout, t: f64, hot: bool, th: i32) needs { Host } {
+    let c0_hex = if hot { 0xffcf5au32 } else if th == 4 { 0xf394c9u32 } else { 0x5ae0b0u32 }
+    let c1_hex = if hot { 0xf78c2du32 } else if th == 4 { 0x5ad0e8u32 } else { 0x6f8df0u32 }
+    let kl = pack_kp(KIND_LIGHT, 0.0f32)
+    let n = std.f64.ceil((l.r - l.l) / 24.0).to_u64()
+    for b in 0..2 {
+        let c = hex_rgba(if b == 0 { c0_hex } else { c1_hex }, if hot { 0.3 } else { 0.24 })
+        let z = with_alpha(c, 0.0)
+        let y0 = 110.0 + b.to_f64() * 85.0
+        for i in 0..n {
+            let x0 = l.l + i.to_f64() * 24.0
+            let x1 = x0 + 24.0
+            let f0 = y0 + std.f64.sin(x0 * 0.015 + t * 0.6 + b.to_f64() * 2.0) * 24.0 + std.f64.cos(x0 * 0.03 - t * 0.4) * 10.0
+            let f1 = y0 + std.f64.sin(x1 * 0.015 + t * 0.6 + b.to_f64() * 2.0) * 24.0 + std.f64.cos(x1 * 0.03 - t * 0.4) * 10.0
+            let h0 = 50.0 + 30.0 * std.f64.sin(x0 * 0.05 + t * 0.9 + b.to_f64())
+            let h1 = 50.0 + 30.0 * std.f64.sin(x1 * 0.05 + t * 0.9 + b.to_f64())
+            s.quad(x0, f0 - h0, x1, f1 - h1, x0, f0, x1, f1, 0.0, 0.0, 1.0, 1.0, z, kl, c)
+            s.quad(x0, f0, x1, f1, x0, f0 + 14.0, x1, f1 + 14.0, 0.0, 0.0, 1.0, 1.0, c, kl, z)
+        }
+    }
+}
+
+fn SceneState.ferris(mut s: SceneState, x: f64, y: f64, cap_r: f64, col: u32, t: f64, hot: bool) needs { Host } {
+    let rot = if s.calm { 0.3 } else { s.wheel }
+    let leg: Vec<f64> = Vec.with_capacity(6)
+    leg.push(x - 34.0); leg.push(y + 76.0); leg.push(x); leg.push(y); leg.push(x + 34.0); leg.push(y + 76.0)
+    s.line_pts(leg.view_of(), 5.0, col, 0.0, 0.0, false)
+    let spoke: Vec<f64> = Vec.filled(4, 0.0)
+    for i in 0..12 {
+        let q = rot + i.to_f64() * std.f64.TAU / 12.0
+        spoke[0] = x; spoke[1] = y; spoke[2] = x + std.f64.cos(q) * cap_r; spoke[3] = y + std.f64.sin(q) * cap_r
+        s.line_pts(spoke.view_of(), 1.6, col, 0.0, 0.0, false)
+    }
+    s.ring(x, y, cap_r, 3.4, col)
+    s.ring(x, y, cap_r * 0.72, 1.8, col)
+    s.disc(x, y, 8.0, col)
+    for i in 0..12 {
+        let q = rot + i.to_f64() * std.f64.TAU / 12.0
+        let cx = x + std.f64.cos(q) * cap_r
+        let cy = y + std.f64.sin(q) * cap_r
+        let sw = if s.calm { 0.0 } else { std.f64.sin(t * 1.4 + i.to_f64()) * 0.12 }
+        s.prop(PROP_CABIN, cx, cy + 7.0, sw, 0.95, 0.95, s.pal[if i % 2 != 0 { 6 } else { 7 }])
+    }
+    let phase = std.f64.floor(t * (if hot { 9.0 } else { 3.0 })).to_i32()
+    for i in 0..24 {
+        let q = rot + (i.to_f64() + 0.5) * std.f64.TAU / 24.0
+        let on = (phase + i.to_i32()) % 3
+        let cx = x + std.f64.cos(q) * cap_r * 0.72
+        let cy = y + std.f64.sin(q) * cap_r * 0.72
+        s.disc(cx, cy, 1.8, hex_rgba(0xffd98au32, if on != 0 { 1.0 } else { 0.35 }))
+        if on == 1 { s.glow(cx, cy, 8.0, hex_rgba(0xffb84du32, 0.4)) }
+    }
+}
+
+fn SceneState.festoon(mut s: SceneState, l: Layout, t: f64) needs { Host } {
+    let start = std.f64.floor(l.l / 150.0).to_i32()
+    let end = std.f64.ceil(l.r / 150.0).to_i32()
+    let cur = start
+    let pts: Vec<f64> = Vec.filled(18, 0.0)
+    while cur < end {
+        let x0 = cur.to_f64() * 150.0 - 20.0
+        for i in 0..=8 {
+            let x = x0 + i.to_f64() * 18.75
+            let y = 536.0 + std.f64.sin((x - x0) / 150.0 * std.f64.PI) * 16.0
+            pts[i * 2] = x
+            pts[i * 2 + 1] = y
+        }
+        s.line_pts(pts.view_of(), 1.1, hex_rgba(0x1d1830u32, 0.55), 0.0, 0.0, false)
+        for i in 0..8 {
+            let x = x0 + i.to_f64() * 18.75 + 9.0
+            let y = 536.0 + std.f64.sin((x - x0) / 150.0 * std.f64.PI) * 16.0
+            let on = 0.72 + 0.28 * std.f64.sin(t * 2.0 + i.to_f64() * 2.4 + cur.to_f64())
+            let ci = ((i.to_i32() + cur + 999) % 3 + 3) % 3
+            let ch = match ci { 0 => 0xffd98au32, 1 => 0xff9c7au32, _ => 0xa7ecd9u32 }
+            s.glow(x, y + 3.0, 9.0, hex_rgba(0xffb84du32, 0.34 * on))
+            s.disc(x, y + 3.0, 2.1, hex_rgba(ch, on))
+        }
+        cur += 1
+    }
+}
+
+fn SceneState.grass(mut s: SceneState, l: Layout, y: f64, col: u32, amp: f64, ph: f64, t: f64, seed: f64) needs { Host } {
+    s.strip(l, y, col, amp * 0.4, ph, 4.0)
+    let x = std.f64.floor(l.l / 9.0) * 9.0
+    while x < l.r {
+        let h = 6.0 + scene_hash(x + seed * 51.0) * 11.0
+        let by = y + scene_wave(x, amp * 0.4, ph) + 3.0
+        let sw = (if s.calm { 0.0 } else { std.f64.sin(t * 1.3 + x * 0.035 + seed) * 2.4 }) + (scene_hash(x * 3.0 + seed) - 0.5) * 7.0
+        s.tri(x - 4.6, by, x + 4.6, by, x + sw, by - h, col)
+        x += 9.0
+    }
+}
+
+fn SceneState.canopy(mut s: SceneState, l: Layout) needs { Host } {
+    let step_w = W / 10.0
+    let from = std.f64.floor(l.l / step_w).to_i32()
+    let to = std.f64.ceil(l.r / step_w).to_i32()
+    s.rect(l.l, -6.0, l.r - l.l, 22.0, COL_SHADE, COL_NONE)
+    let i = from
+    while i < to {
+        let x = i.to_f64() * step_w
+        let odd = ((i % 2) + 2) % 2
+        s.rect(x, l.t, step_w + 0.5, -14.0 - l.t, s.pal[if odd != 0 { 13 } else { 14 }], s.pal[if odd != 0 { 13 } else { 14 }])
+        s.disc(x + step_w / 2.0, -14.0, step_w / 2.0 + 0.3, COL_SHADE)
+        i += 1
+    }
+    i = from
+    while i < to {
+        let x = i.to_f64() * step_w
+        let odd = ((i % 2) + 2) % 2
+        let c = s.pal[if odd != 0 { 16 } else { 15 }]
+        s.disc(x + step_w / 2.0, -17.0, step_w / 2.0, c)
+        i += 1
+    }
+    i = from
+    while i < to {
+        let x = i.to_f64() * step_w
+        let odd = ((i % 2) + 2) % 2
+        let c = s.pal[if odd != 0 { 16 } else { 15 }]
+        s.rect(x, -32.0, step_w + 0.5, 15.5, c, c)
+        i += 1
+    }
+    let gold = hex_rgba(0xefb43cu32, 1.0)
+    s.rect(l.l, -36.0, l.r - l.l, 5.0, gold, gold)
+    s.rect(l.l, -31.5, l.r - l.l, 6.0, COL_SHADE, COL_NONE)
+}
+
+fn SceneState.poles(mut s: SceneState, l: Layout) needs { Host } {
+    if l.l > -3.0 { return }
+    let red = hex_rgba(0xa32438u32, 1.0)
+    let base = hex_rgba(0x744625u32, 1.0)
+    let ks = pack_kp(KIND_SOLID, 0.0f32)
+    for side in 0..2 {
+        let x = if side == 0 { -9.0 } else { W + 1.0 }
+        s.rect(x, -34.0, 8.0, 672.0, red, red)
+        let y: f64 = -30.0
+        while y < 636.0 {
+            s.quad(x, y + 8.0, x + 8.0, y, x, y + 21.0, x + 8.0, y + 13.0, 0.0, 0.0, 1.0, 1.0, COL_PAPER, ks, COL_PAPER)
+            y += 26.0
+        }
+        s.rect(x + 5.0, -34.0, 3.0, 672.0, COL_SHADE, COL_SHADE)
+        s.disc(x + 4.0, 638.0, 8.0, base)
+    }
+}
+
+fn SceneState.backdrop(mut s: SceneState, l: Layout, w: World, mode: i32, t: f64) needs { Host } {
+    let hot = mode == 1 && w.streak >= 5
+    let th = theme_of(w)
+    s.rect(l.l, l.t, l.r - l.l, l.b - l.t, s.pal[0], s.pal[0])
+    s.strip(l, 150.0, s.pal[1], 11.0, 1.7 + t * 0.015, 5.0)
+    s.strip(l, 275.0, s.pal[2], 13.0, 3.4 - t * 0.015, 5.0)
+    s.strip(l, 385.0, s.pal[3], 15.0, 5.1 + t * 0.015, 0.0)
+    s.strip(l, 470.0, s.pal[4], 17.0, 6.8 - t * 0.015, 0.0)
+    // Stars
+    for i in 0..64 {
+        let fi = i.to_f64()
+        let x = l.l + scene_hash(fi) * (l.r - l.l)
+        let y = l.t + scene_hash(fi + 99.0) * (430.0 - l.t)
+        let tw = if s.calm { 0.6 } else { 0.35 + 0.45 * std.f64.sin(t * (1.0 + scene_hash(fi + 7.0) * 2.0) + fi) }
+        let alpha_v = (if tw > 0.08 { tw } else { 0.08 }) * (1.0 - y / 620.0)
+        let k = with_alpha(COL_PAPER, alpha_v)
+        if i % 6 != 0 {
+            s.disc(x, y, 0.7 + scene_hash(fi + 3.0) * 0.8, k)
+        } else {
+            let sc = 0.55 + scene_hash(fi) * 0.35
+            s.prop(PROP_SPARK, x, y, 0.0, sc, sc, k)
+        }
+    }
+    if hot || th == 2 || th == 4 { s.aurora(l, t, hot, th) }
+    // Moon
+    let mx = if 352.0 < l.r - 70.0 { 352.0 } else { l.r - 70.0 }
+    let my = 296.0
+    let big = if th == 3 { 1.3 } else { 1.0 }
+    s.disc(mx, my, 124.0 * big, with_alpha(s.pal[17], 0.05))
+    s.disc(mx, my, 92.0 * big, with_alpha(s.pal[17], 0.07))
+    s.disc(mx, my, 66.0 * big, with_alpha(s.pal[17], 0.1))
+    s.prop(PROP_MOON, mx, my, 0.0, big, big, COL_WHITE)
+    s.ferris(98.0, 494.0, 84.0, s.pal[18], t, hot)
+    s.strip(l, 540.0, s.pal[5], 13.0, 1.2, 0.0)
+    // Tents
+    let txs: [f64; 9] = [238.0, 318.0, 392.0, -60.0, -170.0, 540.0, 640.0, 760.0, -290.0]
+    let tys: [f64; 9] = [548.0, 552.0, 556.0, 552.0, 556.0, 552.0, 558.0, 552.0, 552.0]
+    let tws: [f64; 9] = [58.0, 74.0, 52.0, 84.0, 60.0, 90.0, 58.0, 80.0, 76.0]
+    let ths: [f64; 9] = [52.0, 66.0, 44.0, 70.0, 50.0, 72.0, 48.0, 66.0, 62.0]
+    for i in 0..9 {
+        let tx = txs[i]
+        let tw = tws[i]
+        if tx + tw > l.l && tx - tw < l.r {
+            s.tent(tx, tys[i] + scene_wave(tx, 13.0, 1.2) * 0.4, tw, ths[i], s.pal[6], s.pal[7])
+        }
+    }
+    s.festoon(l, t)
+    s.strip(l, 576.0, s.pal[8], 10.0, 3.4, 0.0)
+    // Trees
+    let ti = std.f64.floor(l.l / 34.0).to_i32()
+    let ti_end = std.f64.ceil(l.r / 34.0).to_i32()
+    while ti < ti_end {
+        let fi = ti.to_f64()
+        let h = scene_hash(fi + 500.0)
+        if h >= 0.42 {
+            let x = fi * 34.0 + scene_hash(fi) * 18.0
+            let y = 580.0 + scene_wave(x, 10.0, 3.4)
+            let q = 16.0 + h * 20.0
+            if !(x > 170.0 && x < 300.0 && h < 0.8) {
+                let c = s.pal[9]
+                for j in 0..3 {
+                    let fj = j.to_f64()
+                    s.tri(x, y - q * (1.05 + fj * 0.42), x - q * (0.5 - fj * 0.11), y - q * (0.35 + fj * 0.42) + 4.0, x + q * (0.5 - fj * 0.11), y - q * (0.35 + fj * 0.42) + 4.0, c)
+                }
+                s.rect(x - 1.5, y - q * 0.4, 3.0, q * 0.4 + 4.0, c, c)
+            }
+        }
+        ti += 1
+    }
+    s.grass(l, 611.0, s.pal[10], 10.0, 0.9, t, 1.0)
+    s.grass(l, 632.0, s.pal[11], 13.0, 2.1, t, 2.0)
+    // Pumpkins
+    let pxs: [f64; 8] = [34.0, 62.0, 424.0, 396.0, -60.0, -130.0, 530.0, 600.0]
+    let pys: [f64; 8] = [646.0, 655.0, 648.0, 642.0, 652.0, 646.0, 652.0, 646.0]
+    let pks: [f64; 8] = [0.62, 0.86, 0.74, 0.46, 0.9, 0.6, 0.9, 0.6]
+    for i in 0..8 {
+        let px = pxs[i]
+        if px > l.l - 20.0 && px < l.r + 20.0 {
+            let py = pys[i]
+            let pk = pks[i]
+            s.shape(KIND_DISC, px + 2.0, py + 12.0 * pk, 18.0 * pk, 5.0 * pk, COL_SHADE, 0.0f32)
+            s.prop(PROP_PUMPKIN, px, py, 0.0, pk, pk, COL_WHITE)
+        }
+    }
+    s.canopy(l)
+}
+
+fn SceneState.flags(mut s: SceneState, w: World, mode: i32, t: f64, fy: f64) needs { Host } {
+    let hot = w.danger
+    let low = if mode == 1 { w.lowest() } else { 0.0 }
+    let raw_near = (low - (fy - 72.0)) / 72.0
+    let near = if raw_near < 0.0 { 0.0 } else if raw_near > 1.0 { 1.0 } else { raw_near }
+    let tense = if hot > near * 0.55 { hot } else { near * 0.55 }
+    if tense > 0.08 {
+        let a_t = 0.36 * (if tense + 0.18 < 1.0 { tense + 0.18 } else { 1.0 })
+        let c = hex_rgba(if hot > 0.05 { 0xff3a22u32 } else { 0xff9a3au32 }, a_t)
+        let z = with_alpha(c, 0.0)
+        s.rect(0.0, fy - 40.0, W, 40.0, z, c)
+        s.rect(0.0, fy, W, 46.0, c, z)
+    }
+    let ink16 = hex_rgba(0x1d1830u32, 0.16)
+    for i in 0..14 {
+        let fi = i.to_f64()
+        let x = 6.0 + fi * 33.0
+        let sw = if s.calm { 0.0 } else { std.f64.sin(t * (2.0 + tense * 6.0) + fi) * 2.5 }
+        let s0 = fy + std.f64.sin(x / W * std.f64.PI) * 8.0 + (if s.calm { 0.0 } else { std.f64.sin(t * (1.5 + tense * 13.0) + x * 0.03) * (1.2 + tense * 3.0) })
+        let x21 = x + 21.0
+        let s21 = fy + std.f64.sin(x21 / W * std.f64.PI) * 8.0 + (if s.calm { 0.0 } else { std.f64.sin(t * (1.5 + tense * 13.0) + x21 * 0.03) * (1.2 + tense * 3.0) })
+        let x10 = x + 10.0
+        let s10 = fy + std.f64.sin(x10 / W * std.f64.PI) * 8.0 + (if s.calm { 0.0 } else { std.f64.sin(t * (1.5 + tense * 13.0) + x10 * 0.03) * (1.2 + tense * 3.0) })
+        let col = if hot > 0.05 {
+            hex_rgba(0xe02a22u32, 1.0)
+        } else if near > 0.7 {
+            hex_rgba(0xef5a2cu32, 1.0)
+        } else if i % 3 == 0 {
+            hex_rgba(0xf78c2du32, 1.0)
+        } else if i % 3 == 1 {
+            COL_PAPER
+        } else {
+            hex_rgba(0x54c5b7u32, 1.0)
+        }
+        s.tri(x, s0, x21, s21, x + 10.5 + sw, s10 + 22.0, col)
+        s.tri(x + 10.5, s10, x21, s21, x + 10.5 + sw, s10 + 22.0, ink16)
+    }
+    let pts: Vec<f64> = Vec.with_capacity(84)
+    let x = 0.0
+    while x <= W + 0.01 {
+        let sy = fy + std.f64.sin(x / W * std.f64.PI) * 8.0 + (if s.calm { 0.0 } else { std.f64.sin(t * (1.5 + tense * 13.0) + x * 0.03) * (1.2 + tense * 3.0) })
+        pts.push(x)
+        pts.push(sy)
+        x += 11.5
+    }
+    s.line_pts(pts.view_of(), 3.4, hex_rgba(0x3a2430u32, 1.0), 0.0, 0.0, true)
+    let rope_c = if hot > 0.05 && std.f64.sin(t * 16.0) > 0.0 { hex_rgba(0xff6a50u32, 1.0) } else { hex_rgba(0xd9b98au32, 1.0) }
+    s.line_pts(pts.view_of(), 1.8, rope_c, 4.0, 2.4, false)
+}
+
+fn look_dir(w: World, ptr_x: f64, ptr_y: f64, x: f64, y: f64) -> (f64, f64) {
+    let px = ptr_x
+    let py = ptr_y
+    for i in 0..w.bodies.len() {
+        if !w.bodies[i].landed {
+            px = w.bodies[i].x
+            py = w.bodies[i].y
+            break
+        }
+    }
+    let dx = px - x
+    let dy = py - y
+    let raw_d = std.f64.hypot(dx, dy)
+    let d = if raw_d == 0.0 { 1.0 } else { raw_d }
+    (dx / d, dy / d)
+}
+
+fn blink_at(now: f64, k: i32) -> bool {
+    let period = 3.4 + (k % 3).to_f64()
+    let val = now + k.to_f64() * 1.37
+    let rem = val - std.f64.floor(val / period) * period
+    rem < 0.13
+}
+
+fn SceneState.draw_load(mut s: SceneState, w: World, ptr_x: f64, ptr_y: f64, t: i32, x: f64, y: f64, r: f64, rot: f64, gold: bool, mood: u64) needs { Host } {
+    if t == KIND_ROCKET {
+        s.sprite(UV_POWER_BASE + POWER_ROCKET.to_u64(), x, y, r * 4.8, r * 4.8, rot - 0.6, COL_WHITE)
+        return
+    }
+    if t == KIND_WILD {
+        s.sprite(UV_POWER_BASE + POWER_WILD.to_u64(), x, y, r * 4.0, r * 4.0, s.now * 0.6, COL_WHITE)
+        return
+    }
+    let (lx, ly) = look_dir(w, ptr_x, ptr_y, x, y)
+    if gold { s.glow(x, y, r * 1.8, hex_rgba(0xffc33au32, 0.55)) }
+    let m = if mood == MOOD_N && blink_at(s.now, t * 7) { MOOD_B } else { mood }
+    let empty_c: [f64; 1] = [0.0]
+    s.pimkin(t, x, y, r, 0.0, 0.0, 0.0, empty_c[0..0], 0, if gold { 1.0 } else { 0.0 }, lx, ly, m, 0.0, 0.0)
+}
+
+fn SceneState.find_or_create_string(mut s: SceneState, id: i32, bx: f64, by: f64, seg_l: f64) -> u64 {
+    for i in 0..s.strings.len() {
+        if s.strings[i].id == id {
+            let sx = s.strings[i].data[0]
+            let sy = s.strings[i].data[1]
+            if std.f64.hypot(sx - bx, sy - by) > 120.0 {
+                for j in 0..=5 {
+                    let o = j * 4
+                    s.strings[i].data[o] = bx
+                    s.strings[i].data[o + 1] = by + j.to_f64() * seg_l
+                    s.strings[i].data[o + 2] = bx
+                    s.strings[i].data[o + 3] = by + j.to_f64() * seg_l
+                }
+            }
+            return i
+        }
+    }
+    let data: Vec<f64> = Vec.filled(24, 0.0)
+    for j in 0..=5 {
+        let o = j * 4
+        data[o] = bx
+        data[o + 1] = by + j.to_f64() * seg_l
+        data[o + 2] = bx
+        data[o + 3] = by + j.to_f64() * seg_l
+    }
+    let idx = s.strings.len()
+    s.strings.push(BalloonString { id, data })
+    idx
+}
+
+fn SceneState.draw_string(mut s: SceneState, id: i32, x: f64, y: f64, r: f64, ang: f64, dt: f64) needs { Host } {
+    let seg_l = (13.0 + r * 0.55) / 5.0
+    let bx = x - std.f64.sin(ang) * r * 1.13
+    let by = y + std.f64.cos(ang) * r * 1.13
+    let si = s.find_or_create_string(id, bx, by, seg_l)
+    let k = if dt < 0.033 { dt } else { 0.033 }
+    s.strings[si].data[0] = bx
+    s.strings[si].data[1] = by
+    for i in 1..=5 {
+        let o = i * 4
+        let vx = (s.strings[si].data[o] - s.strings[si].data[o + 2]) * 0.955
+        let vy = (s.strings[si].data[o + 1] - s.strings[si].data[o + 3]) * 0.955
+        s.strings[si].data[o + 2] = s.strings[si].data[o]
+        s.strings[si].data[o + 3] = s.strings[si].data[o + 1]
+        let sway = if s.calm { 0.0 } else { std.f64.sin(s.now * 1.6 + id.to_f64() * 1.7 + i.to_f64() * 0.5) * 9.0 * k * k * 5.0 }
+        s.strings[si].data[o] += vx + sway
+        s.strings[si].data[o + 1] += vy + 520.0 * k * k
+    }
+    for _ in 0..4 {
+        for i in 1..=5 {
+            let o = i * 4
+            let p = o - 4
+            let dx = s.strings[si].data[o] - s.strings[si].data[p]
+            let dy = s.strings[si].data[o + 1] - s.strings[si].data[p + 1]
+            let raw_d = std.f64.hypot(dx, dy)
+            let d = if raw_d == 0.0 { 1.0 } else { raw_d }
+            let err = (d - seg_l) / d
+            if i == 1 {
+                s.strings[si].data[o] -= dx * err
+                s.strings[si].data[o + 1] -= dy * err
+            } else {
+                s.strings[si].data[o] -= dx * err * 0.5
+                s.strings[si].data[o + 1] -= dy * err * 0.5
+                s.strings[si].data[p] += dx * err * 0.5
+                s.strings[si].data[p + 1] += dy * err * 0.5
+            }
+        }
+    }
+    let pts: Vec<f64> = Vec.with_capacity(22)
+    for i in 0..5 {
+        let o = i * 4
+        let sx0 = s.strings[si].data[o]
+        let sy0 = s.strings[si].data[o + 1]
+        let sx1 = s.strings[si].data[o + 4]
+        let sy1 = s.strings[si].data[o + 5]
+        pts.push(sx0)
+        pts.push(sy0)
+        pts.push((sx0 + sx1) / 2.0)
+        pts.push((sy0 + sy1) / 2.0)
+    }
+    pts.push(s.strings[si].data[20])
+    pts.push(s.strings[si].data[21])
+    s.line_pts(pts.view_of(), 1.3, with_alpha(COL_PAPER, 0.62), 0.0, 0.0, true)
+}
+
+fn id_in_vec(v: Vec<i32>, id: i32) -> bool {
+    for i in 0..v.len() {
+        if v[i] == id { return true }
+    }
+    false
+}
+
+pub fn SceneState.draw_frame(
+    mut s: SceneState,
+    l: Layout, dpr: f64,
+    w: World, mode: i32, time: f64, dt: f64, mix_k: f64,
+    shake: f64, recoil: f64, flag_y: f64, fever_flash: f64,
+    ptr_x: f64, ptr_y: f64,
+    swap_anim: SwapAnim, beam: Beam,
+    move parts: Vec<Particle>, move texts: Vec<FloatText>, move bolts: Vec<Bolt>
+) -> (Beam, Vec<Particle>, Vec<FloatText>, Vec<Bolt>) needs { Host } {
+    s.now = time
+    let hot = mode == 1 && w.streak >= 5
+    if !s.calm {
+        s.wheel += dt * (0.09 + (if w.swirl > 0.0 { 0.7 } else { 0.0 }) + (if hot { 0.25 } else { 0.0 }))
+    }
+    s.set_theme(theme_of(w), if dt * 1.8 < 1.0 { dt * 1.8 } else { 1.0 })
+    s.warm_a = 0.5 + (if hot { 0.5 } else { 0.0 }) + fever_flash
+    let sx = if shake > 0.3 && !s.calm { (s.rand() - 0.5) * shake } else { 0.0 }
+    let sy = if shake > 0.3 && !s.calm { (s.rand() - 0.5) * shake } else { 0.0 }
+    let view = Layout {
+        s: l.s, u: l.u, wide: l.wide, ox: l.ox, oy: l.oy, vw: l.vw, vh: l.vh,
+        l: l.l - 8.0, r: l.r + 8.0, t: l.t - 8.0, b: l.b + 8.0
+    }
+    s.calls = 0
+    s.qn = 0
+    s.bn = 0
+    s.px = l.s * dpr
+    Host.gl_begin((l.s * dpr).to_f32(), ((l.ox + sx * l.s) * dpr).to_f32(), ((l.oy + sy * l.s) * dpr).to_f32(), time.to_f32())
+
+    s.backdrop(view, w, mode, time)
+    if mode != 0 { s.flags(w, mode, time, flag_y) }
+
+    // Aim guide & trace
+    let show_trace = mode == 1 && w.swirl <= 0.0
+        && w.armed != POWER_PIN && w.armed != POWER_PUMP && w.armed != POWER_TWISTER && w.armed != POWER_SNIPER
+    let tr = if show_trace { w.trace(w.aim) } else {
+        TraceResult { pts_x: Vec.new(), pts_y: Vec.new(), bounces_x: Vec.new(), bounces_y: Vec.new(), x: 0.0, y: 0.0, r: 0.0, hit_idx: -1 }
+    }
+    let match_id: i32 = -1
+    if show_trace && tr.hit_idx >= 0 {
+        let hb = w.bodies[tr.hit_idx.to_u64()]
+        if (hb.t == w.loaded() && hb.t > 0) || (w.armed == POWER_WILD && hb.t > 0) {
+            match_id = hb.id
+        }
+    }
+    let scared_ids: Vec<i32> = if mode == 1 && w.armed == POWER_SNIPER {
+        w.sniper_hits()
+    } else if mode == 1 && w.armed == POWER_ROCKET && show_trace {
+        w.rocket_hits(tr.x, tr.y)
+    } else {
+        Vec.new()
+    }
+
+    // Draw guide
+    if mode == 1 && w.swirl <= 0.0 && w.armed != POWER_PIN && w.armed != POWER_PUMP && w.armed != POWER_TWISTER {
+        if w.armed == POWER_SNIPER {
+            let (mx, my) = w.muzzle(w.aim)
+            let lp: Vec<f64> = Vec.with_capacity(4)
+            lp.push(mx); lp.push(my)
+            lp.push(mx + std.f64.sin(w.aim) * 1000.0); lp.push(my - std.f64.cos(w.aim) * 1000.0)
+            s.line_pts(lp.view_of(), 2.4, hex_rgba(0xff5a4au32, 1.0), 0.0, 0.0, true)
+            for i in 0..w.bodies.len() {
+                let b = w.bodies[i]
+                if id_in_vec(scared_ids, b.id) {
+                    s.ring(b.x, b.y, b.r + 5.0 + std.f64.sin(time * 10.0) * 1.5, 3.5, hex_rgba(0xff5a4au32, 1.0))
+                }
+            }
+        } else if show_trace {
+            let bank = !tr.bounces_x.is_empty()
+            let by = if bank { tr.bounces_y[0] } else { -1e9 }
+            let dim = if w.cool > 0.0 { 0.28 } else { 0.92 }
+            let mraw = time * 2.2
+            let march = if s.calm { 0.0 } else { mraw - std.f64.floor(mraw) }
+            let np = tr.pts_x.len()
+            for i in 0..np {
+                let x0 = tr.pts_x[i]
+                let y0 = tr.pts_y[i]
+                let nx = if i + 1 < np { tr.pts_x[i + 1] } else { tr.x }
+                let ny = if i + 1 < np { tr.pts_y[i + 1] } else { tr.y }
+                let x = x0 + (nx - x0) * march
+                let y = y0 + (ny - y0) * march
+                let after = bank && y < by
+                let base_r = (if after { 4.2 } else { 3.8 }) - i.to_f64() * 0.045
+                let dr = if base_r > 1.8 { base_r } else { 1.8 }
+                let col = if after { hex_rgba(0xffd35au32, dim) } else if w.loaded_gold() { hex_rgba(0xffe08au32, dim) } else { with_alpha(COL_PAPER, dim) }
+                s.disc(x, y, dr, col)
+            }
+            if bank {
+                for i in 0..tr.bounces_x.len() {
+                    let bx = tr.bounces_x[i]
+                    let yy = tr.bounces_y[i]
+                    s.prop(PROP_SPARK, if bx < W / 2.0 { 7.0 } else { W - 7.0 }, yy, time * 2.0, 1.5, 1.5, hex_rgba(0xffd35au32, 1.0))
+                }
+                if match_id >= 0 {
+                    let bx = tr.bounces_x[0]
+                    let lbl = if w.has(CHARM_BANK) > 0 { "3× BANK!" } else { "BANK!" }
+                    s.draw_text(lbl, if bx < W / 2.0 { 18.0 } else { W - 18.0 }, by + 5.0, 16.0, hex_rgba(0xffd35au32, 1.0), COL_WHITE, if bx < W / 2.0 { 0.0 } else { 1.0 })
+                }
+            }
+            let spin = if s.calm { 0.0 } else { time * 0.4 }
+            let ring_c = if match_id >= 0 { hex_rgba(0xffd35au32, if w.cool > 0.0 { 0.22 } else { 0.75 }) } else { with_alpha(COL_PAPER, if w.cool > 0.0 { 0.22 } else { 0.75 }) }
+            s.arc(tr.x, tr.y, tr.r, spin, std.f64.TAU + spin, 2.4, ring_c, 7.0, 6.0)
+            if match_id >= 0 && tr.hit_idx >= 0 {
+                let mb = w.bodies[tr.hit_idx.to_u64()]
+                let mc = hex_rgba(if w.armed == POWER_WILD { 0x9fe0dcu32 } else { 0xffd35au32 }, 0.95)
+                s.ring(mb.x, mb.y, mb.r + 4.0 + std.f64.sin(time * 11.0) * 2.0, 4.5, mc)
+            }
+            if w.armed == POWER_ROCKET {
+                let br = w.blast()
+                s.disc(tr.x, tr.y, br, hex_rgba(0xff5a3au32, 0.16))
+                s.arc(tr.x, tr.y, br, 0.0, std.f64.TAU, 2.6, hex_rgba(0xff7a5au32, 0.9), 8.0, 6.0)
+                for i in 0..w.bodies.len() {
+                    let b = w.bodies[i]
+                    if id_in_vec(scared_ids, b.id) {
+                        s.ring(b.x, b.y, b.r + 3.0, 3.5, hex_rgba(0xff5a4au32, 1.0))
+                    }
+                }
+            }
+        }
+    }
+
+    // Swirl arcs
+    if w.swirl > 0.0 {
+        let c = if w.has(CHARM_VORTEX) > 0 { hex_rgba(0xffd98au32, 0.3) } else { with_alpha(COL_PAPER, 0.3) }
+        let sp = 5.0 + w.has(CHARM_VORTEX).to_f64() * 2.0
+        for i in 0..10 {
+            let q = time * sp * w.dir + i.to_f64() * 0.65
+            s.arc(W / 2.0, flag_y * 0.46, 45.0 + i.to_f64() * 24.0, q, q + 1.2, 5.0, c, 0.0, 0.0)
+        }
+    }
+
+    // Build interpolated DrawBody list + contact patches
+    let draw_b: Vec<DrawBody> = Vec.with_capacity(w.bodies.len())
+    for i in 0..w.bodies.len() {
+        let b = w.bodies[i]
+        let pi = s.find_prev(b.id)
+        let x = b.x
+        let y = b.y
+        let r = b.r
+        let ang = b.ang
+        if pi >= 0 {
+            let p = s.prev[pi.to_u64()]
+            if std.f64.abs(p.x - b.x) + std.f64.abs(p.y - b.y) <= 60.0 {
+                x = p.x + (b.x - p.x) * mix_k
+                y = p.y + (b.y - p.y) * mix_k
+                r = p.r + (b.r - p.r) * mix_k
+                ang = p.ang + (b.ang - p.ang) * mix_k
+            }
+        }
+        draw_b.push(DrawBody { body_idx: i, id: b.id, t: b.t, landed: b.landed, x, y, r, ang, con_len: 0, con: Vec.filled(16, 0.0) })
+    }
+    let nb = draw_b.len()
+    for i in 0..nb {
+        for j in (i + 1)..nb {
+            let pt = draw_b[i].t
+            let pl = draw_b[i].landed
+            let px = draw_b[i].x
+            let py = draw_b[i].y
+            let p_r = draw_b[i].r
+            let qt = draw_b[j].t
+            let ql = draw_b[j].landed
+            let qx = draw_b[j].x
+            let qy = draw_b[j].y
+            let q_r = draw_b[j].r
+            if pt == qt && pt > 0 && !(pl && ql) { continue }
+            let dx = qx - px
+            let dy = qy - py
+            let cap_r = (p_r + q_r) * 1.05
+            if dx > cap_r || dx < -cap_r || dy > cap_r || dy < -cap_r { continue }
+            let d = std.f64.hypot(dx, dy)
+            if d > cap_r || d < 1.0 { continue }
+            let pr = p_r * 1.04
+            let qr = q_r * 1.04
+            let at = (d * d + pr * pr - qr * qr) / (2.0 * d)
+            let an = std.f64.atan2(dy, dx)
+            if draw_b[i].con_len + 2 <= 16 {
+                let cl = draw_b[i].con_len
+                draw_b[i].con[cl] = an
+                draw_b[i].con[cl + 1] = at / (p_r * 1.03)
+                draw_b[i].con_len = cl + 2
+            }
+            if draw_b[j].con_len + 2 <= 16 {
+                let cl = draw_b[j].con_len
+                draw_b[j].con[cl] = an + std.f64.PI
+                draw_b[j].con[cl + 1] = (d - at) / (q_r * 1.03)
+                draw_b[j].con_len = cl + 2
+            }
+        }
+    }
+    for i in 0..nb {
+        let k = draw_b[i].r * 1.03
+        if draw_b[i].y < k && draw_b[i].con_len + 2 <= 16 {
+            let cl = draw_b[i].con_len
+            draw_b[i].con[cl] = -std.f64.HALF_PI
+            draw_b[i].con[cl + 1] = draw_b[i].y / k
+            draw_b[i].con_len = cl + 2
+        }
+        if draw_b[i].x < k && draw_b[i].con_len + 2 <= 16 {
+            let cl = draw_b[i].con_len
+            draw_b[i].con[cl] = std.f64.PI
+            draw_b[i].con[cl + 1] = draw_b[i].x / k
+            draw_b[i].con_len = cl + 2
+        }
+        if draw_b[i].x > W - k && draw_b[i].con_len + 2 <= 16 {
+            let cl = draw_b[i].con_len
+            draw_b[i].con[cl] = 0.0
+            draw_b[i].con[cl + 1] = (W - draw_b[i].x) / k
+            draw_b[i].con_len = cl + 2
+        }
+    }
+
+    // Magnet dashed tethers
+    let mag_lv = w.has(CHARM_MAGNET)
+    if mag_lv > 0 && w.swirl <= 0.0 && !s.calm {
+        let range = 40.0 + 20.0 * mag_lv.to_f64()
+        let lp: Vec<f64> = Vec.filled(4, 0.0)
+        for i in 0..nb {
+            let p = draw_b[i]
+            if !p.landed || p.t <= 0 { continue }
+            for j in (i + 1)..nb {
+                let q = draw_b[j]
+                if !q.landed || q.t != p.t { continue }
+                let e = std.f64.hypot(q.x - p.x, q.y - p.y)
+                if e > p.r + q.r && e < p.r + q.r + range {
+                    lp[0] = p.x; lp[1] = p.y; lp[2] = q.x; lp[3] = q.y
+                    s.line_pts(lp.view_of(), 2.4, hex_rgba(0x8fe6f0u32, 0.5), 4.0, 5.0, false)
+                }
+            }
+        }
+    }
+
+    // Balloon strings
+    for i in 0..nb {
+        let o = draw_b[i]
+        if o.t > 0 {
+            s.draw_string(o.id, o.x, o.y, o.r, o.ang, dt)
+        }
+    }
+    // Prune dead strings
+    if s.strings.len() > nb + 12 {
+        let kept: Vec<BalloonString> = Vec.with_capacity(nb)
+        for i in 0..s.strings.len() {
+            if w.find_body_by_id(s.strings[i].id) >= 0 {
+                let dcopy = Vec.with_capacity(s.strings[i].data.len())
+                for k in 0..s.strings[i].data.len() { dcopy.push(s.strings[i].data[k]) }
+                kept.push(BalloonString { id: s.strings[i].id, data: move dcopy })
+            }
+        }
+        s.strings = kept
+    }
+
+    // Golden aura glows behind balloons
+    for i in 0..nb {
+        let o = draw_b[i]
+        let b = w.bodies[o.body_idx]
+        if b.gold { s.glow(o.x, o.y, o.r * 1.65, hex_rgba(0xffc33au32, 0.6)) }
+    }
+
+    let picking = w.armed == POWER_PIN || w.armed == POWER_PUMP
+    let aimed_idx = if picking && mode == 1 { w.target_idx(ptr_x, ptr_y) } else { -1 }
+
+    // Draw instanced balloons
+    for i in 0..nb {
+        let o = draw_b[i]
+        let b = w.bodies[o.body_idx]
+        if b.t == KIND_ROCKET {
+            if parts.len() < 420 {
+                parts.push(Particle {
+                    x: b.x - b.vx * 0.025, y: b.y - b.vy * 0.025, vx: 0.0, vy: 60.0,
+                    r: 0.0, rot: 0.0, vr: 0.0, c: COL_PAPER, l: 0.8, s: 3.5,
+                    ring: 0.0, puff: 9.0, smoke: false, star: false
+                })
+            }
+            continue
+        }
+        if b.t == KIND_WILD { continue }
+        let d_raw = b.over / OVER
+        let danger = if d_raw > 1.0 { 1.0 } else { d_raw }
+        let near = b.landed && mode == 1 && b.y + b.r > w.line() - 54.0
+        let j = if (danger > 0.1 || near) && !s.calm { if danger > 0.1 { 3.8 * danger } else { 1.1 } } else { 0.0 }
+        let x = o.x + (s.rand() - 0.5) * j
+        let y = o.y + (s.rand() - 0.5) * j
+        let el = if b.pop > 0.0 { 1.0 + std.f64.sin(b.pop * std.f64.PI) * 0.2 } else { 1.0 }
+        let br = if b.landed && !s.calm { 1.0 + std.f64.sin(time * 2.2 + b.id.to_f64() * 1.7) * 0.012 } else { 1.0 }
+        let is_sc = w.dead || b.over > 0.16 || id_in_vec(scared_ids, b.id) || (w.swirl > 0.0 && b.t % 2 == 1)
+        let mood = if is_sc {
+            MOOD_S
+        } else if b.id == match_id {
+            MOOD_X
+        } else if b.happy > 0.0 || (w.swirl > 0.0 && b.t > 0) {
+            MOOD_H
+        } else if blink_at(time, b.id) {
+            MOOD_B
+        } else {
+            MOOD_N
+        }
+        let (lx, ly) = look_dir(w, ptr_x, ptr_y, o.x, o.y)
+        let wob = if b.pop > 0.0 && !s.calm { std.f64.sin(b.pop * 15.0) * b.pop * 0.12 } else { 0.0 }
+        let flash = if b.pop > 0.6 { (b.pop - 0.6) * 2.0 } else { 0.0 }
+        s.pimkin(
+            b.t, x, y, o.r * el * br,
+            o.ang, b.sq + wob, if b.sq > 0.02 { b.sa } else { 0.0 },
+            o.con.view_of(), o.con_len,
+            if b.gold { 1.0 } else { 0.0 }, lx, ly, mood, flash, 1.0
+        )
+    }
+    s.flush_balls()
+
+    // Overlays on top of balloons (rockets, wildcards, sweat, gold sparkles, danger arc, pin/pump reticles)
+    for i in 0..nb {
+        let o = draw_b[i]
+        let b = w.bodies[o.body_idx]
+        if b.t == KIND_ROCKET {
+            s.sprite(UV_POWER_BASE + POWER_ROCKET.to_u64(), o.x, o.y, 84.0, 84.0, std.f64.atan2(b.vy, b.vx) + std.f64.HALF_PI - 0.6, COL_WHITE)
+            continue
+        }
+        if b.t == KIND_WILD {
+            s.sprite(UV_POWER_BASE + POWER_WILD.to_u64(), o.x, o.y, o.r * 4.0, o.r * 4.0, time * 5.0, COL_WHITE)
+            continue
+        }
+        let near = b.landed && mode == 1 && b.y + b.r > w.line() - 54.0
+        if b.over > 0.16 || near || id_in_vec(scared_ids, b.id) {
+            s.sprite(UV_SWEAT, o.x + o.r * 0.74, o.y - o.r * 0.5, o.r * 0.62, o.r * 0.62, 0.2, COL_WHITE)
+        }
+        if b.gold {
+            for k in 0..3 {
+                let q = time * 1.8 + k.to_f64() * 2.1
+                let sc = (0.16 + 0.08 * std.f64.sin(time * 5.0 + k.to_f64() * 2.0)) * o.r / 7.0
+                s.prop(PROP_SPARK, o.x + std.f64.cos(q) * o.r * 1.06, o.y + std.f64.sin(q) * o.r * 1.06, 0.0, sc, sc, COL_PAPER)
+            }
+        }
+        if b.over > 0.14 && !w.dead {
+            let d_raw = b.over / OVER
+            let danger = if d_raw > 1.0 { 1.0 } else { d_raw }
+            s.ring(o.x, o.y, o.r + 6.0, 6.0, hex_rgba(0x1d1830u32, 0.6))
+            s.arc(o.x, o.y, o.r + 6.0, -std.f64.HALF_PI, -std.f64.HALF_PI + std.f64.TAU * danger, 4.0, hex_rgba(if danger > 0.65 { 0xff3a2au32 } else { 0xff9a3au32 }, 1.0), 0.0, 0.0)
+        }
+        if picking && w.usable(b) {
+            let on = o.body_idx.to_i32() == aimed_idx
+            let rr = o.r + 4.0 + (if on { 2.0 } else { std.f64.sin(time * 6.0) * 1.5 })
+            let col = if on {
+                hex_rgba(if w.armed == POWER_PIN { 0xff5a4au32 } else { 0xb4ec6au32 }, 1.0)
+            } else {
+                with_alpha(COL_PAPER, 0.6)
+            }
+            s.ring(o.x, o.y, rr, if on { 5.0 } else { 2.2 }, col)
+            if on && w.armed == POWER_PUMP && b.t < KING {
+                let lbl = "→ "
+                lbl.push(cast_name(b.t + 1))
+                s.draw_text(lbl, o.x, o.y - o.r - 12.0, 17.0, hex_rgba(0xc6f08au32, 1.0), COL_WHITE, 0.5)
+            }
+        }
+    }
+
+    s.poles(view)
+    // Cannon
+    if mode != 0 {
+        let cx = CANNON_X
+        let cy = CANNON_Y
+        s.shape(KIND_DISC, cx + 32.0, cy + 38.0, 96.0, 9.0, COL_SHADE, 0.0f32)
+        s.prop(PROP_CART, cx + 32.0, cy + 17.0, 0.0, 1.0, 1.0, COL_WHITE)
+        if !swap_anim.active {
+            s.draw_load(w, ptr_x, ptr_y, w.next, cx + 72.0, cy - 13.0, 20.0, 0.0, w.next_gold, MOOD_N)
+        }
+        s.prop(PROP_SWAP, cx + 44.0, cy - 1.0, 0.0, 1.0, 1.0, COL_WHITE)
+        let ca = std.f64.cos(w.aim)
+        let sa = std.f64.sin(w.aim)
+        let rk = recoil * 12.0
+        if hot {
+            let hx = cx - sa * (-20.0 + rk)
+            let hy = cy + ca * (-20.0 + rk)
+            s.glow(hx, hy, 62.0, hex_rgba(0xffa53au32, 0.7))
+            if !s.calm && s.rand() < 0.35 && parts.len() < 420 {
+                parts.push(Particle {
+                    x: cx + (s.rand() - 0.5) * 40.0, y: cy - 15.0,
+                    vx: (s.rand() - 0.5) * 30.0, vy: -70.0 - s.rand() * 60.0,
+                    r: 2.6, rot: 0.0, vr: 6.0, c: hex_rgba(0xffd35au32, 1.0),
+                    l: 0.65, s: 1.6, ring: 0.0, puff: 0.0, smoke: false, star: true
+                })
+            }
+        }
+        let ld = w.loaded()
+        let lr = if ld == KIND_ROCKET { 18.0 } else if ld == KIND_WILD { 24.0 } else {
+            let rv = radius_of(ld)
+            if rv > 30.0 { 30.0 } else { rv }
+        }
+        if !swap_anim.active && w.cool < 0.28 {
+            let lx = cx - sa * (-56.0 + rk)
+            let ly = cy + ca * (-56.0 + rk)
+            let c_pos = if w.cool > 0.0 { w.cool } else { 0.0 }
+            let sr = lr * (1.0 - c_pos / 0.28 * 0.6)
+            s.draw_load(w, ptr_x, ptr_y, ld, lx, ly, sr, if ld == KIND_ROCKET { w.aim } else { 0.0 }, w.loaded_gold(), if match_id >= 0 { MOOD_X } else { MOOD_N })
+        }
+        let sq = 1.0 + recoil * 0.12
+        let bx = cx - sa * (-8.0 + rk)
+        let by = cy + ca * (-8.0 + rk)
+        s.prop(PROP_BARREL, bx, by, w.aim, sq, 2.0 - sq, COL_WHITE)
+        if swap_anim.active {
+            let p = 1.0 - swap_anim.t
+            let (zx, zy) = w.muzzle(w.aim)
+            let ccx = cx + 72.0
+            let ccy = cy - 13.0
+            let arc_v = std.f64.sin(p * std.f64.PI)
+            let r_cart = radius_of(swap_anim.to_cart)
+            let rc_cap = if r_cart > 30.0 { 30.0 } else { r_cart }
+            let r_muz = radius_of(swap_anim.to_muz)
+            let rm_cap = if r_muz > 30.0 { 30.0 } else { r_muz }
+            s.draw_load(w, ptr_x, ptr_y, swap_anim.to_cart, zx + (ccx - zx) * p, zy + (ccy - zy) * p + arc_v * 18.0, rc_cap + (20.0 - rc_cap) * p, 0.0, swap_anim.to_cart_gold, MOOD_N)
+            s.draw_load(w, ptr_x, ptr_y, swap_anim.to_muz, ccx + (zx - ccx) * p, ccy + (zy - ccy) * p - arc_v * 42.0, 20.0 + (rm_cap - 20.0) * p, 0.0, swap_anim.to_muz_gold, MOOD_H)
+        }
+        s.prop(PROP_WHEEL, cx - 22.0, cy + 28.0, recoil * 1.2, 1.0, 1.0, COL_WHITE)
+        s.prop(PROP_WHEEL, cx + 86.0, cy + 28.0, recoil * 1.2, 1.0, 1.0, COL_WHITE)
+        s.prop(PROP_HUB, cx, cy + 7.0, w.aim, 1.0, 1.0, COL_WHITE)
+        let ft = w.fuse_time()
+        if ft > 0.0 {
+            let fk = 1.0 - w.fuse / ft
+            let end_a = -std.f64.HALF_PI + std.f64.TAU * fk
+            let fsx = cx + std.f64.cos(end_a) * 22.0
+            let fsy = cy + 7.0 + std.f64.sin(end_a) * 22.0
+            s.ring(cx, cy + 7.0, 22.0, 6.5, hex_rgba(0x1d1830u32, 0.85))
+            if fk > 0.01 {
+                s.arc(cx, cy + 7.0, 22.0, -std.f64.HALF_PI, end_a, 3.6, hex_rgba(if fk < 0.35 { 0xff5a3au32 } else { 0xffc33au32 }, 1.0), 0.0, 0.0)
+            }
+            s.glow(fsx, fsy, 15.0, hex_rgba(0xffb03au32, 0.9))
+            let sc = 1.0 + s.rand() * 0.5
+            s.prop(PROP_SPARK, fsx, fsy, time * 9.0, sc, sc, COL_WHITE)
+            let left = ft - w.fuse
+            if left < 3.0 && mode == 1 {
+                let txt = ""
+                std.text.push_i64(mut txt, std.f64.ceil(left).to_i64())
+                s.draw_text(txt, cx - 62.0, cy - 6.0, 44.0, hex_rgba(0xffd35au32, 1.0), COL_WHITE, 0.5)
+            }
+        }
+    }
+
+    // Foreground grass
+    s.grass(view, H + 3.0, s.pal[12], 12.0, 0.2, time, 3.0)
+
+    // Parachute crates
+    for i in 0..w.drops.len() {
+        let d = w.drops[i]
+        let q = std.f64.sin(d.age * 2.4) * 0.16
+        let c = std.f64.cos(q)
+        let sn = std.f64.sin(q)
+        if !s.calm {
+            s.ring(d.x, d.y + 6.0, 28.0 + std.f64.sin(time * 6.0) * 2.0, 1.8, hex_rgba(0xffe08au32, 0.45))
+        }
+        let us: [f64; 4] = [-27.0, -10.0, 10.0, 27.0]
+        let lp: Vec<f64> = Vec.filled(4, 0.0)
+        for k in 0..4 {
+            let u = us[k]
+            lp[0] = d.x + c * u - sn * (-32.0)
+            lp[1] = d.y + sn * u + c * (-32.0)
+            lp[2] = d.x + c * (u * 0.3) - sn * (-12.0)
+            lp[3] = d.y + sn * (u * 0.3) + c * (-12.0)
+            s.line_pts(lp.view_of(), 1.2, with_alpha(COL_PAPER, 0.9), 0.0, 0.0, true)
+        }
+        s.prop(PROP_CHUTE, d.x - sn * (-46.0), d.y + c * (-46.0), q, 1.0, 1.0, COL_WHITE)
+        s.prop(PROP_CRATE, d.x - sn * 7.0, d.y + c * 7.0, q, 1.0, 1.0, COL_WHITE)
+        s.sprite(UV_POWER_BASE + d.id.to_u64(), d.x - sn * 7.0, d.y + c * 7.0, 39.0, 39.0, q, COL_WHITE)
+    }
+
+    // Fireflies
+    if !s.calm {
+        for i in 0..10 {
+            let fi = i.to_f64()
+            let x = scene_hash(fi + 40.0) * W + std.f64.sin(time * (0.6 + (i % 4).to_f64() * 0.25) + fi * 2.1) * 18.0
+            let y = 560.0 + scene_hash(fi + 70.0) * 110.0 + std.f64.cos(time * (0.8 + (i % 3).to_f64() * 0.3) + fi * 2.1) * 9.0
+            let k = 0.25 + 0.75 * (0.5 + 0.5 * std.f64.sin(time * 3.2 + fi * 4.2))
+            s.glow(x, y, 8.0, hex_rgba(0xffd35au32, k * 0.55))
+            s.disc(x, y, 1.4, hex_rgba(0xfff1d6u32, k))
+        }
+    }
+
+    // Lightning bolts
+    let next_bolts: Vec<Bolt> = Vec.with_capacity(bolts.len())
+    for i in 0..bolts.len() {
+        let b = bolts[i]
+        b.l -= dt * 3.4
+        if b.l > 0.0 {
+            let dx = b.tx - b.x
+            let dy = b.ty - b.y
+            let raw_l = std.f64.hypot(dx, dy)
+            let bl = if raw_l == 0.0 { 1.0 } else { raw_l }
+            let pts: Vec<f64> = Vec.with_capacity(18)
+            for k in 0..=8 {
+                let f = k.to_f64() / 8.0
+                let j = if k > 0 && k < 8 {
+                    ((if k % 2 != 0 { 0.5 } else { -0.5 }) + std.f64.sin(k.to_f64() * 17.0 + time * 40.0) * 0.5) * 20.0
+                } else { 0.0 }
+                pts.push(b.x + dx * f - dy / bl * j)
+                pts.push(b.y + dy * f + dx / bl * j)
+            }
+            s.line_pts(pts.view_of(), 10.0 * b.l, hex_rgba(0x54c5b7u32, b.l), 0.0, 0.0, false)
+            s.line_pts(pts.view_of(), 3.6 * b.l + 1.0, hex_rgba(0xfffbe8u32, b.l), 0.0, 0.0, false)
+            next_bolts.push(b)
+        }
+    }
+
+    // Particles
+    let next_parts: Vec<Particle> = Vec.with_capacity(parts.len())
+    for i in 0..parts.len() {
+        let p = parts[i]
+        p.l -= dt * p.s
+        if p.l > 0.0 {
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.vy += 260.0 * dt
+            let k = if p.l * 1.5 < 1.0 { p.l * 1.5 } else { 1.0 }
+            if p.ring > 0.0 {
+                s.ring(p.x, p.y, p.ring * (1.25 - p.l * 0.8), 11.0 * p.l + 0.5, with_alpha(p.c, k))
+                p.vy = 0.0
+            } else if p.puff > 0.0 {
+                let q = p.puff * (1.6 - p.l * 0.8)
+                p.vy -= 300.0 * dt
+                let h = p.l
+                let col_hex = if p.smoke { 0x4a3f5cu32 } else if h > 0.55 { 0xffd35au32 } else if h > 0.3 { 0xf78c2du32 } else { 0xa32438u32 }
+                let pa = h * (if p.smoke { 0.8 } else { 1.6 })
+                s.disc(p.x, p.y, q, hex_rgba(col_hex, if pa < 1.0 { pa } else { 1.0 }))
+                if !p.smoke && h > 0.6 { s.disc(p.x, p.y, q * 0.5, with_alpha(COL_PAPER, h)) }
+            } else if p.star {
+                p.rot += p.vr * dt
+                p.vy -= 120.0 * dt
+                let sc = p.r * 0.32
+                s.prop(PROP_SPARK, p.x, p.y, p.rot, sc, sc, with_alpha(p.c, k))
+            } else {
+                p.rot += p.vr * dt
+                let sx = p.r * 0.24
+                let sy = sx * (0.35 + 0.65 * std.f64.abs(std.f64.cos(p.rot * 1.7)))
+                s.prop(PROP_LEAF, p.x, p.y, p.rot, sx, sy, with_alpha(p.c, k))
+            }
+            next_parts.push(p)
+        }
+    }
+
+    // Sniper beam
+    let cur_beam = beam
+    if cur_beam.active {
+        cur_beam.l -= dt * 4.0
+        if cur_beam.l > 0.0 {
+            let lp: Vec<f64> = Vec.with_capacity(4)
+            lp.push(cur_beam.x); lp.push(cur_beam.y)
+            lp.push(cur_beam.x + std.f64.sin(cur_beam.a) * 1000.0)
+            lp.push(cur_beam.y - std.f64.cos(cur_beam.a) * 1000.0)
+            s.line_pts(lp.view_of(), 20.0 * cur_beam.l, hex_rgba(0xff7a5au32, 0.5), 0.0, 0.0, true)
+            s.line_pts(lp.view_of(), 10.0 * cur_beam.l, COL_WHITE, 0.0, 0.0, true)
+        } else {
+            cur_beam.active = false
+        }
+    }
+
+    if fever_flash > 0.0 {
+        let fc = hex_rgba(0xffe08au32, fever_flash * 0.25)
+        s.rect(-900.0, -200.0, 2400.0, 1100.0, fc, fc)
+    }
+
+    // Floating texts
+    let next_texts: Vec<FloatText> = Vec.with_capacity(texts.len())
+    for i in 0..texts.len() {
+        let p = texts[i]
+        p.l -= dt * 1.08
+        if p.l > 0.0 && p.text_id < s.text_pool.len() {
+            let txt = s.text_pool[p.text_id]
+            let pop_k = if p.l > p.l0 - 0.12 { 1.0 + (p.l - (p.l0 - 0.12)) * 2.4 } else { 1.0 }
+            let z = p.z * 1.2 * pop_k
+            let hw = s.text_width(txt, p.z * 1.2) / 2.0 + 8.0
+            let x = if p.x < hw { hw } else if p.x > W - hw { W - hw } else { p.x }
+            let y = p.y - (p.l0 - p.l) * 42.0
+            let k = if p.l * 3.0 < 1.0 { p.l * 3.0 } else { 1.0 }
+            s.draw_text(txt, x, y, z, with_alpha(p.c, k), with_alpha(COL_WHITE, k), 0.5)
+            next_texts.push(p)
+        }
+    }
+    if next_texts.is_empty() {
+        s.text_pool.clear()
+    }
+
+    s.flush_quads()
+    s.flush_balls()
+    (cur_beam, next_parts, next_texts, next_bolts)
+}

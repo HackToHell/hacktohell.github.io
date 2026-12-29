@@ -1,0 +1,1119 @@
+// Full Pimkin game controller and frame loop in Blood.
+// Owns mode state machine, event reactions, particles, announcements, input, audio scheduling,
+// persistence, and invokes SceneState.draw_frame + Host effect operations.
+
+pub const MODE_TITLE: i32 = 0
+pub const MODE_PLAY: i32 = 1
+pub const MODE_PAUSE: i32 = 2
+pub const MODE_END: i32 = 3
+
+pub const CARD_PORTRAIT: i32 = 0
+pub const CARD_POWER: i32 = 1
+pub const CARD_CHARM: i32 = 2
+
+pub const META_BEST: i32 = 0
+pub const META_BEST_BLITZ: i32 = 1
+pub const META_MET: i32 = 2
+pub const META_KNOWS: i32 = 3
+
+pub const SLOT_RUN: i32 = 0
+pub const SLOT_DAILY: i32 = 1
+pub const SLOT_VS: i32 = 2
+
+pub const KEY_LEFT: i32 = 1
+pub const KEY_RIGHT: i32 = 2
+pub const KEY_FIRE: i32 = 3
+pub const KEY_SWAP: i32 = 4
+pub const KEY_PAUSE: i32 = 5
+pub const KEY_ESC: i32 = 6
+pub const KEY_POWER_BASE: i32 = 10 // 10..15 = powers 0..5
+
+pub struct CardItem {
+    pub kind: i32
+    pub arg: i32
+    pub title: str
+    pub body: str
+}
+
+pub struct App {
+    pub w: World
+    pub scene: SceneState
+    pub snd: SoundState
+    pub layout: Layout
+    pub has_layout: bool
+    pub dpr: f64
+    pub touch: bool
+    pub mode: i32
+    pub time: f64
+    pub acc: f64
+    pub slow: f64
+    pub shown: f64
+    pub parts: Vec<Particle>
+    pub texts: Vec<FloatText>
+    pub bolts: Vec<Bolt>
+    pub shake: f64
+    pub recoil: f64
+    pub flag_y: f64
+    pub fever_flash: f64
+    pub ptr_x: f64
+    pub ptr_y: f64
+    pub pointer_down: bool
+    pub key_l: bool
+    pub key_r: bool
+    pub key_shift: bool
+    pub swap_anim: SwapAnim
+    pub beam: Beam
+    pub best: i64
+    pub best_blitz: i64
+    pub met: u32
+    pub made: Vec<i32>
+    pub knows: u32
+    pub daily_day: i32
+    pub daily_best: i64
+    pub daily_prev: i64
+    pub daily_prev_day: i32
+    pub daily_run: i32
+    pub vibrate_on: bool
+    pub cards: Vec<CardItem>
+    pub card_t: f64
+    pub last_save: f64
+    pub heart_t: f64
+    pub clock_tick: i32
+    pub fuse_tick: i32
+    pub last_bump: f64
+    pub intro_power: i32
+    pub was_record: bool
+    pub has_saved_run: bool
+    pub audio_uploaded: bool
+}
+
+pub fn app_new(seed: u32, calm: bool, touch: bool) -> App {
+    App {
+        w: world_new(seed, false)
+        scene: scene_new(calm)
+        snd: sound_state_new()
+        layout: compute_layout(390.0, 844.0, 0.0, 0.0)
+        has_layout: false
+        dpr: 1.0
+        touch
+        mode: MODE_TITLE
+        time: 0.0
+        acc: 0.0
+        slow: 0.0
+        shown: 0.0
+        parts: Vec.with_capacity(128)
+        texts: Vec.with_capacity(32)
+        bolts: Vec.with_capacity(8)
+        shake: 0.0
+        recoil: 0.0
+        flag_y: LINE
+        fever_flash: 0.0
+        ptr_x: W / 2.0
+        ptr_y: 300.0
+        pointer_down: false
+        key_l: false
+        key_r: false
+        key_shift: false
+        swap_anim: SwapAnim { active: false, t: 0.0, to_cart: 1, to_cart_gold: false, to_muz: 1, to_muz_gold: false }
+        beam: Beam { active: false, x: 0.0, y: 0.0, a: 0.0, l: 0.0 }
+        best: 0
+        best_blitz: 0
+        met: 6u32 // bits 1 and 2 set
+        made: Vec.filled(12, 0)
+        knows: 0u32
+        daily_day: 0
+        daily_best: 0
+        daily_prev: 0
+        daily_prev_day: 0
+        daily_run: 0
+        vibrate_on: true
+        cards: Vec.with_capacity(4)
+        card_t: 0.0
+        last_save: 0.0
+        heart_t: 0.0
+        clock_tick: 0
+        fuse_tick: 0
+        last_bump: -1.0
+        intro_power: POWER_NONE
+        was_record: false
+        has_saved_run: false
+        audio_uploaded: false
+    }
+}
+
+fn star_base(t: i32) -> i32 {
+    match t {
+        1 => 100, 2 => 80, 3 => 60, 4 => 40, 5 => 25,
+        6 => 15, 7 => 8, 8 => 5, 9 => 3, 10 => 2, 11 => 1,
+        _ => 999999
+    }
+}
+
+fn stars_at(t: i32, n: i32) -> i32 {
+    let b = star_base(t)
+    let k = 0
+    if n >= b { k += 1 }
+    if n >= b * 4 { k += 1 }
+    if n >= b * 12 { k += 1 }
+    k
+}
+
+fn near_pitch(t: i32) -> f64 {
+    let v = 5.0 - t.to_f64() * 1.35
+    if v < -9.0 { -9.0 } else { v }
+}
+
+fn power_display_name(p: i32) -> str {
+    match p {
+        0 => "Pin"
+        1 => "Rocket"
+        2 => "Wildcard"
+        3 => "Sniper"
+        4 => "Pump"
+        5 => "Twister"
+        _ => ""
+    }
+}
+
+fn power_lower_name(p: i32) -> str {
+    match p {
+        0 => "pin"
+        1 => "rocket"
+        2 => "wildcard"
+        3 => "sniper"
+        4 => "pump"
+        5 => "twister"
+        _ => ""
+    }
+}
+
+fn power_hint(p: i32) -> str {
+    match p {
+        0 => "Pop any one pimkin"
+        1 => "Blast a whole patch"
+        2 => "Merges with anyone"
+        3 => "Pierce three in a line"
+        4 => "Grow one a size up"
+        5 => "Swirl the pile now"
+        _ => ""
+    }
+}
+
+fn level_note(lvl: i32) -> str {
+    match lvl {
+        2 => "The flags climb from here! You earned your first Pin."
+        3 => "Grumps and the cannon fuse arrive. Pick a charm!"
+        4 => "Rocket unlocked. Blast tight clusters before they sink."
+        5 => "You get a charm every odd level."
+        6 => "Wildcard unlocked, and Grumps travel in pairs now."
+        7 => "The northern lights arrive. Pick another charm."
+        8 => "Sniper unlocked. Pierce three pimkins in one line."
+        9 => "Fewer little ones now, bigger ones are loading."
+        10 => "Harvest moon! Pump unlocked, and three Grumps a swirl."
+        12 => "Twister unlocked. Stay above the flags."
+        _ => ""
+    }
+}
+
+fn praise_word(combo: i32) -> str {
+    match combo {
+        3 => "Nice!"
+        4 => "Sweet!"
+        5 => "Juicy!"
+        6 => "Squishy!"
+        7 => "Pimktastic!"
+        _ => "Unreal!"
+    }
+}
+
+pub fn App.slot_of(a: App) -> i32 {
+    if a.w.rival > 0 { SLOT_VS }
+    else if a.w.daily > 0 { SLOT_DAILY }
+    else { SLOT_RUN }
+}
+
+pub fn App.set_mode(mut a: App, m: i32) needs { Host } {
+    a.mode = m
+    Host.ui_set_mode(m)
+}
+
+pub fn App.prepare_audio(mut a: App) needs { Host } {
+    if a.audio_uploaded { return }
+    let bufs = synth_all()
+    for i in 0..bufs.len() {
+        Host.audio_upload(i.to_i32(), bufs[i].view_of(), SR_U32)
+    }
+    a.audio_uploaded = true
+}
+
+fn App.play_snd(a: App, snd_id: i32, vol: f64, rate: f64, delay: f64, is_music: bool) needs { Host } {
+    if is_music {
+        if !a.snd.music { return }
+    } else {
+        if !a.snd.on { return }
+    }
+    Host.audio_play(snd_id, vol.to_f32(), rate.to_f32(), delay.to_f32(), if is_music { 1u32 } else { 0u32 })
+}
+
+fn App.play_more(a: App, snd_id: i32, vol: f64, rate: f64, delay: f64) needs { Host } {
+    if a.snd.extra {
+        a.play_snd(snd_id, vol, rate, delay, false)
+    }
+}
+
+fn App.play_note(a: App, snd_id: i32, note: i32, vol: f64, delay: f64, is_music: bool) needs { Host } {
+    let rate = semis(note - c4_offset(snd_id))
+    a.play_snd(snd_id, vol, rate, delay, is_music)
+}
+
+fn App.play_chime(a: App, notes: [i32], vol: f64, gap: f64, snd_id: i32) needs { Host } {
+    for i in 0..notes.len() {
+        a.play_note(snd_id, notes[i], vol, i.to_f64() * gap, false)
+    }
+}
+
+fn App.play_jingle(a: App, notes: [i32], vol: f64, gap: f64, snd_id: i32) needs { Host } {
+    if a.snd.extra {
+        a.play_chime(notes, vol, gap, snd_id)
+    }
+}
+
+fn App.buzz(a: App, ms: i32) needs { Host } {
+    if a.vibrate_on { Host.vibrate(ms) }
+}
+
+fn App.add_part(mut a: App, p: Particle) {
+    if a.parts.len() < 420 {
+        a.parts.push(p)
+    }
+}
+
+fn App.ring_fx(mut a: App, x: f64, y: f64, r: f64, c: u32, s: f64) {
+    a.add_part(Particle {
+        x, y, vx: 0.0, vy: 0.0, r: 0.0, rot: 0.0, vr: 0.0,
+        c, l: 1.0, s, ring: r, puff: 0.0, smoke: false, star: false
+    })
+}
+
+fn App.say_fx(mut a: App, x: f64, y: f64, txt: str, z: f64, c: u32, l: f64) {
+    let tid = a.scene.text_pool.len()
+    a.scene.text_pool.push(txt.clone())
+    a.texts.push(FloatText { x, y, z, c, l, l0: l, text_id: tid })
+}
+
+fn App.quake(mut a: App, n: f64) {
+    if n > a.shake { a.shake = n }
+}
+
+fn App.burst_fx(mut a: App, x: f64, y: f64, c: u32, count: i32, sp: f64, star: bool) {
+    let n = if a.scene.calm && count > 4 { 4 } else { count }
+    let i = 0
+    while i < n {
+        let ang = a.scene.rand() * std.f64.TAU
+        let v = sp * (0.4 + a.scene.rand())
+        a.add_part(Particle {
+            x, y,
+            vx: std.f64.cos(ang) * v,
+            vy: std.f64.sin(ang) * v,
+            r: 2.5 + a.scene.rand() * 4.0,
+            rot: a.scene.rand() * 6.0,
+            vr: (a.scene.rand() - 0.5) * 16.0,
+            c, l: 1.0, s: 1.5 + a.scene.rand() * 1.1,
+            ring: 0.0, puff: 0.0, smoke: false,
+            star: star || (i % 4 == 0 && sp > 220.0)
+        })
+        i += 1
+    }
+}
+
+fn App.confetti_fx(mut a: App) {
+    if a.scene.calm { return }
+    let cols: [u32; 6] = [
+        hex_rgba(0xf7c440u32, 1.0), hex_rgba(0xf394a9u32, 1.0), hex_rgba(0x54c5b7u32, 1.0),
+        hex_rgba(0x93c455u32, 1.0), hex_rgba(0xf78c2du32, 1.0), COL_PAPER
+    ]
+    for side in 0..2 {
+        let d: f64 = if side == 0 { -1.0 } else { 1.0 }
+        for i in 0u64..14u64 {
+            let ang = if d < 0.0 { -0.9 + a.scene.rand() * 0.7 } else { std.f64.PI + 0.2 + a.scene.rand() * 0.7 }
+            let v = 260.0 + a.scene.rand() * 240.0
+            a.add_part(Particle {
+                x: if d < 0.0 { 6.0 } else { W - 6.0 },
+                y: a.flag_y - 40.0 + a.scene.rand() * 80.0,
+                vx: std.f64.cos(ang) * v,
+                vy: std.f64.sin(ang) * v - 120.0,
+                r: 4.0 + a.scene.rand() * 3.0,
+                rot: a.scene.rand() * 6.0,
+                vr: (a.scene.rand() - 0.5) * 18.0,
+                c: cols[i % 6u64],
+                l: 1.5, s: 0.95 + a.scene.rand() * 0.4,
+                ring: 0.0, puff: 0.0, smoke: false, star: false
+            })
+        }
+    }
+}
+
+fn App.announce(mut a: App, kind: i32, arg: i32, title: str, body: str) {
+    if a.cards.len() < 3 {
+        a.cards.push(CardItem { kind, arg, title: title.clone(), body: body.clone() })
+    }
+}
+
+fn App.announce_front(mut a: App, kind: i32, arg: i32, title: str, body: str) {
+    let next_cards: Vec<CardItem> = Vec.with_capacity(a.cards.len() + 1)
+    next_cards.push(CardItem { kind, arg, title: title.clone(), body: body.clone() })
+    for i in 0..a.cards.len() {
+        let c = a.cards[i]
+        next_cards.push(CardItem { kind: c.kind, arg: c.arg, title: c.title.clone(), body: c.body.clone() })
+    }
+    a.cards = next_cards
+}
+
+fn App.run_cards(mut a: App, dt: f64, busy: bool) needs { Host } {
+    a.card_t -= dt
+    if a.card_t <= 0.25 {
+        Host.ui_card_visible(0)
+    }
+    if a.card_t <= 0.0 && !a.cards.is_empty() && !busy {
+        let c = a.cards[0]
+        let t_bytes = std.bytes.of_str(c.title)
+        let b_bytes = std.bytes.of_str(c.body)
+        Host.ui_announce(c.kind, c.arg, t_bytes.view_of(), b_bytes.view_of())
+        Host.ui_card_visible(1)
+        let rest: Vec<CardItem> = Vec.with_capacity(a.cards.len())
+        for i in 1..a.cards.len() {
+            let item = a.cards[i]
+            rest.push(CardItem { kind: item.kind, arg: item.arg, title: item.title.clone(), body: item.body.clone() })
+        }
+        a.cards = rest
+        a.card_t = 2.9
+    }
+}
+
+pub fn App.push_hud(mut a: App) needs { Host } {
+    let play = a.mode == MODE_PLAY
+    let score_f = a.w.score.to_f64()
+    if score_f - a.shown < 1.0 {
+        a.shown = score_f
+    } else {
+        let step_s = (score_f - a.shown) * 0.16
+        a.shown += if step_s > 1.0 { step_s } else { 1.0 }
+    }
+    let best_cur = if a.w.blitz_mode { a.best_blitz } else { a.best }
+    let best_show = if a.w.score > best_cur { a.w.score } else { best_cur }
+    let rules = a.w.rules()
+    Host.ui_hud(
+        std.f64.round(a.shown).to_i64(), best_show, a.w.rival, a.w.level, a.w.daily,
+        a.w.merges, rules.goal, a.w.armed, a.w.streak,
+        if a.w.blitz_mode { 1 } else { 0 }, a.w.blitz,
+        a.w.goal.kind, a.w.goal.t, a.w.goal.n, a.w.goal.have,
+        a.w.combo, a.w.inv.view_of()
+    )
+    if a.w.blitz_mode {
+        let sec = std.f64.ceil(a.w.blitz).to_i32()
+        if sec <= 5 && sec > 0 && sec != a.clock_tick && play {
+            a.clock_tick = sec
+            a.play_more(SND_TICK, 0.6, 1.0 + (6 - sec).to_f64() * 0.12, 0.0)
+        }
+    }
+    let ft = a.w.fuse_time()
+    if ft > 0.0 && play {
+        let left = ft - a.w.fuse
+        let k = std.f64.ceil(left).to_i32()
+        if left < 3.0 {
+            if k != a.fuse_tick {
+                a.fuse_tick = k
+                a.play_more(SND_TICK, 0.5, 1.0, 0.0)
+            }
+        } else {
+            a.fuse_tick = 0
+        }
+    }
+}
+
+pub fn App.save_run(mut a: App) needs { Host } {
+    if a.mode == MODE_TITLE { return }
+    if !a.w.dead && !a.w.blitz_mode && !a.w.bodies.is_empty() {
+        let js = save_world_json(a.w)
+        let bytes = std.bytes.of_str(js)
+        let sl = a.slot_of()
+        Host.save_run(sl, bytes.view_of())
+        if sl == SLOT_RUN { a.has_saved_run = true }
+    }
+}
+
+pub fn App.push_title_info(a: App, today: i32) needs { Host } {
+    Host.ui_title_info(
+        if a.has_saved_run { 1 } else { 0 },
+        a.best, a.best_blitz, a.daily_best,
+        if a.daily_day == today && today > 0 { 1 } else { 0 }
+    )
+}
+
+pub fn App.demo(mut a: App) {
+    a.w = world_new(3u32, false)
+    let ts: [i32; 10] = [1, 4, 2, 6, 3, 5, 1, 7, 2, 3]
+    let xs: [f64; 10] = [60.0, 120.0, 190.0, 250.0, 330.0, 400.0, 220.0, 70.0, 300.0, 150.0]
+    for i in 0..10 {
+        let idx = a.w.add_body(ts[i], xs[i], 120.0 + i.to_f64() * 24.0, 0.0, 0.0, 0.0)
+        if i == 3 { a.w.bodies[idx].gold = true }
+    }
+    a.w.ev.clear()
+    a.scene.snap(a.w)
+}
+
+pub fn App.start_run(mut a: App, fresh: bool, seed: u32, blitz: bool, daily: i32, rival: i64) needs { Host } {
+    Host.audio_wake()
+    if fresh {
+        a.w = world_new(seed, blitz)
+        a.w.seed0 = seed
+        a.w.daily = daily
+        a.w.rival = rival
+        if !blitz {
+            let sl = a.slot_of()
+            Host.clear_run(sl)
+            if sl == SLOT_RUN { a.has_saved_run = false }
+        }
+        a.w.new_goal()
+    }
+    a.parts.clear()
+    a.texts.clear()
+    a.bolts.clear()
+    a.swap_anim.active = false
+    a.fever_flash = 0.0
+    a.beam.active = false
+    a.slow = 0.0
+    a.shown = a.w.score.to_f64()
+    a.clock_tick = 0
+    a.fuse_tick = 0
+    a.cards.clear()
+    a.card_t = 0.0
+    a.intro_power = POWER_NONE
+    Host.ui_charm_row(a.w.charms.view_of())
+    a.set_mode(MODE_PLAY)
+    a.push_hud()
+    a.scene.snap(a.w)
+}
+
+pub fn App.resume_json(mut a: App, json: [u8]) -> bool needs { Host } {
+    let loaded = load_world_json(json)
+    if loaded is .Some(w) {
+        a.w = move w
+        a.start_run(false, 1u32, false, 0, 0)
+        true
+    } else {
+        false
+    }
+}
+
+pub fn App.go_title(mut a: App, today: i32) needs { Host } {
+    a.save_run()
+    a.set_mode(MODE_TITLE)
+    a.parts.clear()
+    a.texts.clear()
+    a.bolts.clear()
+    a.swap_anim.active = false
+    a.cards.clear()
+    a.card_t = 0.0
+    Host.ui_card_visible(0)
+    a.push_title_info(today)
+    a.demo()
+}
+
+pub fn App.set_pause(mut a: App, on: bool) needs { Host } {
+    if on && a.mode == MODE_PLAY {
+        a.set_mode(MODE_PAUSE)
+        a.push_hud()
+        a.save_run()
+    } else if !on && a.mode == MODE_PAUSE {
+        a.set_mode(MODE_PLAY)
+        Host.audio_wake()
+    }
+}
+
+pub fn App.use_power(mut a: App, id: i32) needs { Host } {
+    if a.mode != MODE_PLAY || id < 0 || id.to_u64() >= NUM_POWERS { return }
+    Host.audio_wake()
+    if a.w.inv[id.to_u64()] > 0 {
+        let _ = a.w.arm(id)
+    } else {
+        let title = power_display_name(id)
+        let tb = std.bytes.of_str(title)
+        Host.ui_open_guide(id, tb.view_of())
+    }
+    a.push_hud()
+}
+
+pub fn App.choose_charm(mut a: App, id: i32) needs { Host } {
+    a.w.choose(id)
+    a.set_mode(MODE_PLAY)
+    Host.ui_charm_row(a.w.charms.view_of())
+}
+
+fn App.game_over(mut a: App, reason_time: bool, today: i32, yesterday: i32) needs { Host } {
+    a.set_mode(MODE_END)
+    a.cards.clear()
+    a.card_t = 0.0
+    Host.ui_card_visible(0)
+    if !a.w.blitz_mode || a.w.rival > 0 {
+        let sl = a.slot_of()
+        Host.clear_run(sl)
+        if sl == SLOT_RUN { a.has_saved_run = false }
+    }
+    a.shown = a.w.score.to_f64()
+    a.push_hud()
+    a.shake = 10.0
+    if reason_time {
+        let ns: [i32; 4] = [7, 11, 14, 19]
+        a.play_chime(ns[0..4], 0.3, 0.1, SND_BELL)
+        a.confetti_fx()
+    } else {
+        let ns: [i32; 4] = [4, 2, 0, -3]
+        a.play_chime(ns[0..4], 0.34, 0.17, SND_PLUCK)
+    }
+    let old = if a.w.blitz_mode { a.best_blitz } else { a.best }
+    let rec = a.w.score > old
+    if rec {
+        if a.w.blitz_mode {
+            a.best_blitz = a.w.score
+            Host.save_meta(META_BEST_BLITZ, a.best_blitz)
+        } else {
+            a.best = a.w.score
+            Host.save_meta(META_BEST, a.best)
+        }
+    }
+    a.was_record = rec
+    if a.w.daily > 0 {
+        if a.daily_day != a.w.daily {
+            let new_run = if a.daily_day == yesterday && a.w.daily == today {
+                (if a.daily_run > 0 { a.daily_run } else { 1 }) + 1
+            } else { 1 }
+            a.daily_prev = a.daily_best
+            a.daily_prev_day = a.daily_day
+            a.daily_day = a.w.daily
+            a.daily_best = 0
+            a.daily_run = new_run
+        }
+        if a.w.score > a.daily_best { a.daily_best = a.w.score }
+        Host.save_daily(a.daily_day, a.daily_best, a.daily_prev, a.daily_prev_day, a.daily_run)
+    }
+    a.buzz(80)
+    let left = a.w.rules().goal - a.w.merges
+    Host.ui_game_over(
+        a.w.score, a.w.level, a.w.top,
+        if reason_time { 1 } else { 0 },
+        if rec { 1 } else { 0 },
+        old, left, a.w.rival,
+        if a.w.blitz_mode { 1 } else { 0 }, a.w.daily,
+        a.w.stats.max_combo, a.w.stats.max_streak, a.w.stats.banks, a.w.stats.golds
+    )
+}
+
+fn App.handle_event(mut a: App, e: Event, today: i32, yesterday: i32) needs { Host } {
+    if e.kind == EV_FIRE {
+        a.recoil = 1.0
+        a.play_more(SND_CANNON, 0.55, 0.94 + a.scene.rand() * 0.12, 0.0)
+        let s = std.f64.sin(e.a)
+        let c = -std.f64.cos(e.a)
+        let cnt: u64 = if a.scene.calm { 2 } else { 6 }
+        for i in 0u64..cnt {
+            a.add_part(Particle {
+                x: e.x + s * 4.0, y: e.y + c * 4.0,
+                vx: s * (60.0 + a.scene.rand() * 80.0) + (a.scene.rand() - 0.5) * 70.0,
+                vy: c * (60.0 + a.scene.rand() * 80.0) + (a.scene.rand() - 0.5) * 70.0,
+                r: 0.0, rot: 0.0, vr: 0.0, c: COL_PAPER, l: 0.75, s: 2.6,
+                ring: 0.0, puff: 7.0 + a.scene.rand() * 6.0,
+                smoke: !(a.w.streak >= 5 || i < 2), star: false
+            })
+        }
+        // Swap tip on shot 5 (knows bit 6)
+        if a.w.shots == 5 && (a.knows & (1u32 << 6u32)) == 0u32 {
+            a.knows = a.knows | (1u32 << 6u32)
+            Host.save_meta(META_KNOWS, a.knows.to_i64())
+            let body = if a.touch {
+                "Tap the pimkin on the cart to fire it first."
+            } else {
+                "Press X or right-click to fire the next one first."
+            }
+            a.announce(CARD_PORTRAIT, a.w.next, "Swap any time", body)
+        }
+    } else if e.kind == EV_SWAP {
+        a.play_more(SND_SQUEAK, 0.32, 1.15, 0.0)
+        a.swap_anim = SwapAnim {
+            active: true, t: 1.0,
+            to_cart: e.next, to_cart_gold: (e.flags & 2) != 0,
+            to_muz: e.cur, to_muz_gold: (e.flags & 1) != 0
+        }
+    } else if e.kind == EV_WALL {
+        let vol = if e.v / 900.0 < 0.6 { e.v / 900.0 } else { 0.6 }
+        let rate = 0.9 + (if e.v / 1800.0 < 0.4 { e.v / 1800.0 } else { 0.4 })
+        a.play_more(SND_KNOCK, vol, rate, 0.0)
+        let gold = hex_rgba(0xffd35au32, 1.0)
+        a.ring_fx(e.x, e.y, 24.0, gold, 3.6)
+        a.burst_fx(e.x, e.y, gold, 6, 160.0, true)
+    } else if e.kind == EV_BUMP {
+        if a.time - a.last_bump > 0.06 {
+            a.last_bump = a.time
+            let vol = if e.v / 1500.0 < 0.4 { e.v / 1500.0 } else { 0.4 }
+            a.play_more(SND_THUD, vol, 0.85 + a.scene.rand() * 0.35, 0.0)
+        }
+    } else if e.kind == EV_MERGE {
+        let bank = (e.flags & 1) != 0
+        let gold = (e.flags & 2) != 0
+        a.play_snd(SND_SQUISH, 0.5, std.f64.pow(2.0, near_pitch(e.t) / 12.0), 0.0, false)
+        let c_step = if e.combo - 1 < 6 { e.combo - 1 } else { 6 }
+        a.play_note(SND_PLUCK, scale_step(e.t - 1 + c_step) + 12, 0.34, 0.03, false)
+        if gold {
+            let ns: [i32; 6] = [12, 16, 19, 24, 28, 31]
+            a.play_jingle(ns[0..6], 0.17, 0.05, SND_BELL)
+        }
+        let col = cast_color(e.t)
+        a.burst_fx(e.x, e.y, col, 10 + e.t * 2, 150.0 + e.t.to_f64() * 22.0, gold || e.combo > 2)
+        if e.t >= 5 || e.combo >= 3 {
+            a.ring_fx(e.x, e.y, radius_of(e.t) * 1.45, if gold { hex_rgba(0xffd35au32, 1.0) } else { col }, 3.1)
+        }
+        a.buzz(if e.t > 6 { 35 } else if e.combo > 2 { 18 } else { 8 })
+        if e.t > 7 {
+            a.slow = 0.45
+            a.play_snd(SND_BOOM, 0.25, 1.5, 0.0, false)
+        } else if e.t >= 6 || e.combo >= 4 {
+            if a.slow < 0.14 { a.slow = 0.14 }
+        }
+        if e.combo > 2 {
+            let cz = 24.0 + (if e.combo < 7 { e.combo } else { 7 }).to_f64() * 4.0
+            a.say_fx(W / 2.0, a.w.line() * 0.58, praise_word(e.combo), cz, hex_rgba(0xffd35au32, 1.0), 1.4)
+        }
+        if e.t >= 6 || e.combo >= 3 {
+            let q = (e.t - 4).to_f64() * 1.5 + e.combo.to_f64()
+            a.quake(if q < 9.0 { q } else { 9.0 })
+        }
+        if e.pts > 0 {
+            let txt = ""
+            if e.combo > 1 {
+                std.text.push_i64(mut txt, e.combo.to_i64())
+                txt.push("× ")
+            }
+            txt.push("+")
+            std.text.push_i64(mut txt, e.pts)
+            let sz_raw = 17.0 + e.combo.to_f64() * 3.0 + e.t.to_f64()
+            let sz = if sz_raw < 34.0 { sz_raw } else { 34.0 }
+            let tc = if gold { hex_rgba(0xffd35au32, 1.0) } else if bank { hex_rgba(0xa5ece4u32, 1.0) } else { COL_PAPER }
+            a.say_fx(e.x, e.y, txt, sz, tc, 1.05)
+        }
+    } else if e.kind == EV_BANK {
+        let lbl = if a.w.has(CHARM_BANK) > 0 { "Ricochet!" } else { "Bank shot!" }
+        a.say_fx(e.x, e.y - 28.0, lbl, 23.0, hex_rgba(0xffd35au32, 1.0), 1.35)
+    } else if e.kind == EV_GOLD {
+        a.quake(7.0)
+        let g = hex_rgba(0xffd35au32, 1.0)
+        a.burst_fx(e.x, e.y, g, 18, 280.0, true)
+        a.ring_fx(e.x, e.y, 95.0, g, 2.2)
+        a.say_fx(e.x, e.y - 34.0, "Golden 3×!", 26.0, g, 1.5)
+    } else if e.kind == EV_ZAP {
+        a.play_snd(SND_ZAP, 0.5, 1.0, 0.0, false)
+        a.bolts.push(Bolt { x: e.x, y: e.y, tx: e.tx, ty: e.ty, l: 1.0 })
+        a.ring_fx(e.tx, e.ty, 42.0, hex_rgba(0xa5ece4u32, 1.0), 3.2)
+    } else if e.kind == EV_POP {
+        let is_cast = e.t >= 0 && e.t <= KING
+        let rate = if is_cast { std.f64.pow(2.0, near_pitch(e.t) / 14.0) } else { 1.3 }
+        a.play_snd(SND_POP, 0.6, rate, 0.0, false)
+        let col = if (e.flags & 1) != 0 || !is_cast { hex_rgba(0xffd35au32, 1.0) } else { cast_color(e.t) }
+        a.burst_fx(e.x, e.y, col, 14, 260.0, false)
+    } else if e.kind == EV_BOOM {
+        a.shake = 12.0
+        a.play_snd(SND_BOOM, 0.8, 1.0, 0.0, false)
+        let cnt: u64 = if a.scene.calm { 5 } else { 22 }
+        for i in 0u64..cnt {
+            let ang = a.scene.rand() * std.f64.TAU
+            let d = a.scene.rand() * e.r * 0.55
+            let fire = i % 3 > 0
+            a.add_part(Particle {
+                x: e.x + std.f64.cos(ang) * d, y: e.y + std.f64.sin(ang) * d,
+                vx: std.f64.cos(ang) * 75.0, vy: std.f64.sin(ang) * 75.0,
+                r: 0.0, rot: 0.0, vr: 0.0, c: COL_PAPER, l: 1.0, s: if fire { 2.4 } else { 1.1 },
+                ring: 0.0, puff: 16.0 + a.scene.rand() * 18.0, smoke: !fire, star: false
+            })
+        }
+        a.ring_fx(e.x, e.y, e.r, COL_PAPER, 2.6)
+    } else if e.kind == EV_SNIPE {
+        a.beam = Beam { active: true, x: e.x, y: e.y, a: e.a, l: 1.0 }
+        a.shake = 6.0
+        a.play_snd(SND_ZAP, 0.55, 0.7, 0.0, false)
+    } else if e.kind == EV_SWIRL {
+        a.play_more(SND_WHOOSH, 0.6, 1.0, 0.0)
+    } else if e.kind == EV_CATCH {
+        let ns: [i32; 3] = [19, 24, 31]
+        a.play_jingle(ns[0..3], 0.24, 0.06, SND_BELL)
+        let g = hex_rgba(0xffd35au32, 1.0)
+        a.burst_fx(e.x, e.y, g, 16, 250.0, true)
+        a.ring_fx(e.x, e.y, 54.0, g, 2.8)
+        Host.ui_cheer(e.id)
+        a.say_fx(e.x, e.y - 12.0, "Air catch! +150", 24.0, g, 1.5)
+    } else if e.kind == EV_GAIN {
+        let ns: [i32; 2] = [16, 23]
+        a.play_jingle(ns[0..2], 0.26, 0.08, SND_BELL)
+        Host.ui_cheer(e.id)
+        let txt = power_display_name(e.id).clone()
+        txt.push("!")
+        a.say_fx(W / 2.0, CANNON_Y - 120.0, txt, 26.0, COL_PAPER, 1.3)
+    } else if e.kind == EV_LEVEL {
+        a.confetti_fx()
+        let p = e.id
+        if p >= 0 && (a.knows & (1u32 << p.to_u32())) == 0u32 {
+            a.intro_power = p
+        }
+        let ns: [i32; 3] = [7, 11, 14]
+        a.play_chime(ns[0..3], 0.22, 0.08, SND_BELL)
+        let title = "Level "
+        std.text.push_i64(mut title, e.level.to_i64())
+        let note = level_note(e.level)
+        let body = ""
+        if p >= 0 && note.is_empty() {
+            body.push("You got a ")
+            body.push(power_lower_name(p))
+            body.push(". ")
+            body.push(power_hint(p))
+            body.push(".")
+        } else if !note.is_empty() {
+            body.push(note)
+        } else {
+            body.push("Hold on, here comes the swirl.")
+        }
+        a.announce(CARD_POWER, if p >= 0 { p } else { POWER_TWISTER }, title, body)
+    } else if e.kind == EV_SEEN {
+        if e.t >= 1 && e.t <= KING {
+            let tu = e.t.to_u64()
+            let prev_stars = stars_at(e.t, a.made[tu])
+            a.made[tu] += 1
+            Host.save_made(e.t, a.made[tu])
+            let cur_stars = stars_at(e.t, a.made[tu])
+            let bit = 1u32 << e.t.to_u32()
+            let was_met = (a.met & bit) != 0u32
+            if cur_stars > prev_stars && was_met {
+                let title = cast_name(e.t).clone()
+                if cur_stars > 1 {
+                    title.push(": ")
+                    std.text.push_i64(mut title, cur_stars.to_i64())
+                    title.push(" stars")
+                } else {
+                    title.push(": first star")
+                }
+                let body = "You have made "
+                std.text.push_i64(mut body, a.made[tu].to_i64())
+                body.push(" of them.")
+                a.announce(CARD_PORTRAIT, e.t, title, body)
+            }
+            if !was_met {
+                a.met = a.met | bit
+                Host.save_meta(META_MET, a.met.to_i64())
+                let ns: [i32; 4] = [12, 16, 19, 24]
+                a.play_jingle(ns[0..4], 0.26, 0.09, SND_BELL)
+                let title = "Meet "
+                title.push(cast_name(e.t))
+                a.announce_front(CARD_PORTRAIT, e.t, title, cast_bio(e.t).clone())
+            }
+        }
+    } else if e.kind == EV_KINGS {
+        a.announce(CARD_PORTRAIT, KING, "Two kings!", "Even the ceiling bowed. 4,096 bonus points.")
+    } else if e.kind == EV_HOT {
+        a.fever_flash = 1.0
+        a.confetti_fx()
+        a.announce(CARD_CHARM, CHARM_BANG, "Fever time!", "Five merging shots in a row. Double points until you miss.")
+        let ns: [i32; 4] = [12, 16, 19, 24]
+        a.play_jingle(ns[0..4], 0.24, 0.06, SND_ORGAN)
+    } else if e.kind == EV_COLD {
+        a.play_more(SND_SQUEAK, 0.3, 0.55, 0.0)
+    } else if e.kind == EV_SPURT {
+        a.say_fx(e.x, e.y + 30.0, "Growth spurt!", 22.0, hex_rgba(0xc6f08au32, 1.0), 1.3)
+    } else if e.kind == EV_SHOCK {
+        a.quake(6.0)
+        a.ring_fx(e.x, e.y, e.r, hex_rgba(0xa5ece4u32, 1.0), 2.4)
+    } else if e.kind == EV_CHARM {
+        let ns: [i32; 4] = [11, 15, 18, 23]
+        a.play_jingle(ns[0..4], 0.24, 0.06, SND_BELL)
+        Host.ui_charm_row(a.w.charms.view_of())
+    } else if e.kind == EV_GOAL {
+        let ns: [i32; 3] = [14, 21, 26]
+        a.play_jingle(ns[0..3], 0.26, 0.08, SND_BELL)
+        let txt = if e.id >= 0 {
+            let s = "Goal! You get a "
+            s.push(power_display_name(e.id))
+            s
+        } else {
+            "Goal! +250"
+        }
+        a.say_fx(W / 2.0, a.w.line() + 34.0, txt, 25.0, hex_rgba(0xffd35au32, 1.0), 2.4)
+        if e.id >= 0 { Host.ui_cheer(e.id) }
+    } else if e.kind == EV_SAVED {
+        a.shake = 12.0
+        a.slow = 0.6
+        a.buzz(60)
+        a.announce(CARD_CHARM, CHARM_HEART, "Second wind", "That was nearly it. The lowest five are gone.")
+        Host.ui_charm_row(a.w.charms.view_of())
+    } else if e.kind == EV_DEAD {
+        a.game_over((e.flags & 1) != 0, today, yesterday)
+    }
+}
+
+fn App.tick_music(mut a: App) needs { Host } {
+    if !a.snd.music { return }
+    let now = Host.audio_time()
+    if now < 0.0 { return }
+    if a.snd.next_t < now - 0.3 { a.snd.next_t = now + 0.05 }
+    let play = a.mode == MODE_PLAY
+    let hot = play && a.w.streak >= 5
+    let sw = play && a.w.swirl > 0.0
+    let bpm = if sw { 210.0 } else if hot { 176.0 } else { 138.0 }
+    let beat_s = 60.0 / bpm
+    let gain: f64 = if play { if a.w.danger > 0.35 { 0.3 } else { 0.5 } } else { 0.3 }
+    Host.audio_set_music_gain(gain.to_f32())
+    while a.snd.next_t < now + 0.25 {
+        let i = a.snd.beat % 48
+        a.snd.beat += 1
+        let bar = i / 3
+        let t = a.snd.next_t - now
+        let k = i % 3
+        if k == 0 {
+            a.play_note(SND_PLUCK, chord_note(bar, 0) - 12, 0.62, t, true)
+        } else {
+            let off = (k - 1).to_f64() * 0.004
+            for ci in 0..3 {
+                a.play_note(SND_PLUCK, chord_note(bar, ci.to_i32()), 0.17, t + off, true)
+            }
+        }
+        let m = tune_note(i)
+        if m != -999 {
+            a.play_note(SND_BELL, m + 12, 0.2, t, true)
+            if hot { a.play_note(SND_ORGAN, m + 12, 0.13, t, true) }
+        }
+        if hot && k != 0 {
+            a.play_snd(SND_TICK, 0.1, 1.0, t, true)
+        }
+        a.snd.next_t += beat_s
+    }
+}
+
+pub fn App.resize(mut a: App, vw: f64, vh: f64, safe_t: f64, safe_b: f64, dpr: f64) needs { Host } {
+    if vw <= 0.0 || vh <= 0.0 { return }
+    a.dpr = dpr
+    a.layout = compute_layout(vw, vh, safe_t, safe_b)
+    a.has_layout = true
+    Host.gl_set_layout(
+        a.layout.s.to_f32(), a.layout.u.to_f32(),
+        a.layout.ox.to_f32(), a.layout.oy.to_f32(),
+        if a.layout.wide { 1u32 } else { 0u32 }
+    )
+}
+
+pub fn App.frame(mut a: App, dt_raw: f64, today: i32, yesterday: i32) needs { Host } {
+    if !a.has_layout { return }
+    let dt = if dt_raw > 0.05 { 0.05 } else if dt_raw < 0.0 { 0.0 } else { dt_raw }
+    a.time += dt
+    let step_h = 1.0 / 120.0
+    let mix_k = 1.0
+    if a.mode == MODE_PLAY || a.mode == MODE_TITLE || a.mode == MODE_END {
+        if a.key_l || a.key_r {
+            let dir = (if a.key_r { 1.0 } else { 0.0 }) - (if a.key_l { 1.0 } else { 0.0 })
+            a.w.set_aim(a.w.aim + dir * dt * (if a.key_shift { 0.45 } else { 1.5 }))
+        }
+        if a.mode == MODE_TITLE {
+            a.w.fuse = 0.0
+            a.w.cool = 1.0
+            a.w.set_aim(std.f64.sin(a.time * 0.8) * 0.6)
+        }
+        a.slow = if a.slow - dt > 0.0 { a.slow - dt } else { 0.0 }
+        let speed = if a.slow > 0.0 && !a.scene.calm { 0.35 } else { 1.0 }
+        a.acc += dt * speed
+        while a.acc >= step_h {
+            a.acc -= step_h
+            if a.acc < step_h { a.scene.snap(a.w) }
+            a.w.step(step_h)
+        }
+        mix_k = a.acc / step_h
+        // Drain events
+        let evs = std.mem.replace(mut a.w.ev, Vec.with_capacity(16))
+        if a.mode == MODE_PLAY {
+            for i in 0..evs.len() {
+                a.handle_event(evs[i], today, yesterday)
+            }
+            if a.mode == MODE_PLAY {
+                a.push_hud()
+                a.run_cards(dt, !evs.is_empty())
+                if a.w.danger > 0.35 {
+                    a.heart_t -= dt
+                    if a.heart_t <= 0.0 {
+                        let nh = 0.8 - a.w.danger * 0.42
+                        a.heart_t = if nh > 0.32 { nh } else { 0.32 }
+                        a.play_more(SND_THUD, 0.5, 0.6, 0.0)
+                        a.play_more(SND_THUD, 0.32, 0.5, 0.11)
+                    }
+                } else {
+                    a.heart_t = 0.0
+                }
+                if !a.w.offer.is_empty() && a.w.swirl <= 0.0 && a.w.calm < 1.2 {
+                    a.set_mode(MODE_PAUSE)
+                    Host.ui_open_pick(a.w.offer.view_of(), a.w.charms.view_of())
+                } else if a.intro_power != POWER_NONE && a.w.swirl <= 0.0 && a.w.calm < 1.2 {
+                    let pid = a.intro_power
+                    a.intro_power = POWER_NONE
+                    a.knows = a.knows | (1u32 << pid.to_u32())
+                    Host.save_meta(META_KNOWS, a.knows.to_i64())
+                    let title = "New power: "
+                    title.push(power_display_name(pid))
+                    let tb = std.bytes.of_str(title)
+                    a.set_mode(MODE_PAUSE)
+                    a.save_run()
+                    Host.ui_open_guide(pid, tb.view_of())
+                }
+                if a.time - a.last_save > 4.0 && a.w.ready() {
+                    a.last_save = a.time
+                    a.save_run()
+                }
+            }
+        }
+    }
+    if a.swap_anim.active {
+        a.swap_anim.t -= dt * 4.8
+        if a.swap_anim.t <= 0.0 { a.swap_anim.active = false }
+    }
+    a.fever_flash = if a.fever_flash - dt * 2.4 > 0.0 { a.fever_flash - dt * 2.4 } else { 0.0 }
+    let fl_k = if dt * 2.4 < 1.0 { dt * 2.4 } else { 1.0 }
+    a.flag_y += (a.w.line() - a.flag_y) * fl_k
+    a.shake *= std.f64.exp(-dt * 7.5)
+    a.recoil *= std.f64.exp(-dt * 12.0)
+
+    let parts = std.mem.replace(mut a.parts, Vec.new())
+    let texts = std.mem.replace(mut a.texts, Vec.new())
+    let bolts = std.mem.replace(mut a.bolts, Vec.new())
+    let (nbeam, nparts, ntexts, nbolts) = a.scene.draw_frame(
+        a.layout, a.dpr, a.w, a.mode, a.time, dt, mix_k,
+        a.shake, a.recoil, a.flag_y, a.fever_flash,
+        a.ptr_x, a.ptr_y, a.swap_anim, a.beam,
+        move parts, move texts, move bolts
+    )
+    a.beam = nbeam
+    a.parts = move nparts
+    a.texts = move ntexts
+    a.bolts = move nbolts
+    a.tick_music()
+}
+
+// ---- Input ----
+
+fn App.to_world(a: App, cx: f64, cy: f64) -> (f64, f64) {
+    ((cx - a.layout.ox) / a.layout.s, (cy - a.layout.oy) / a.layout.s)
+}
+
+fn App.aim_at(mut a: App, wx: f64, wy: f64) {
+    a.ptr_x = wx
+    a.ptr_y = wy
+    let dx = wx - CANNON_X
+    let dy = CANNON_Y - wy
+    if std.f64.hypot(dx, dy) > 24.0 {
+        let cdy = if dy > -1e-3 { dy } else { -1e-3 }
+        a.w.set_aim(std.f64.atan2(dx, cdy))
+    }
+}
+
+pub fn App.pointer_move(mut a: App, cx: f64, cy: f64) {
+    if a.mode != MODE_PLAY || !a.has_layout { return }
+    let (wx, wy) = a.to_world(cx, cy)
+    a.aim_at(wx, wy)
+}
+
+pub fn App.pointer_down(mut a: App, cx: f64, cy: f64, button: i32) needs { Host } {
+    if a.mode != MODE_PLAY || button != 0 || !a.has_layout { return }
+    Host.audio_wake()
+    a.pointer_down = true
+    let (wx, wy) = a.to_world(cx, cy)
+    if wy <= CANNON_Y - 40.0 {
+        a.aim_at(wx, wy)
+    }
+}
+
+pub fn App.pointer_up(mut a: App, cx: f64, cy: f64) {
+    if a.mode != MODE_PLAY || !a.pointer_down || !a.has_layout { return }
+    a.pointer_down = false
+    let (wx, wy) = a.to_world(cx, cy)
+    if a.w.armed == POWER_PIN || a.w.armed == POWER_PUMP {
+        let _ = a.w.use_at(wx, wy)
+        return
+    }
+    if a.w.armed == POWER_TWISTER {
+        if wy < CANNON_Y - 40.0 { let _ = a.w.fire() }
+        return
+    }
+    if wy > CANNON_Y - 40.0 {
+        if wx > CANNON_X + 30.0 && wx < CANNON_X + 112.0 && wy < H + 20.0 {
+            a.w.swap()
+        }
+        return
+    }
+    a.aim_at(wx, wy)
+    let _ = a.w.fire()
+}
+
+pub fn App.context_menu(mut a: App) {
+    if a.mode != MODE_PLAY || a.touch { return }
+    if a.w.armed != POWER_NONE {
+        let _ = a.w.arm(a.w.armed)
+    } else {
+        a.w.swap()
+    }
+}
+
+pub fn App.key_down(mut a: App, code: i32, shift: bool) needs { Host } {
+    a.key_shift = shift
+    if code == KEY_ESC {
+        if a.mode == MODE_PLAY && a.w.armed != POWER_NONE {
+            let _ = a.w.arm(a.w.armed)
+        } else {
+            a.set_pause(a.mode == MODE_PLAY)
+        }
+        return
+    }
+    if code == KEY_PAUSE {
+        a.set_pause(a.mode == MODE_PLAY)
+        return
+    }
+    if a.mode != MODE_PLAY { return }
+    if code == KEY_LEFT { a.key_l = true }
+    else if code == KEY_RIGHT { a.key_r = true }
+    else if code == KEY_FIRE {
+        Host.audio_wake()
+        if a.w.armed == POWER_PIN || a.w.armed == POWER_PUMP {
+            let _ = a.w.use_at(a.ptr_x, a.ptr_y)
+        } else {
+            let _ = a.w.fire()
+        }
+    } else if code == KEY_SWAP {
+        a.w.swap()
+    } else if code >= KEY_POWER_BASE && code < KEY_POWER_BASE + 6 {
+        a.use_power(code - KEY_POWER_BASE)
+    }
+}
+
+pub fn App.key_up(mut a: App, code: i32, shift: bool) {
+    a.key_shift = shift
+    if code == KEY_LEFT { a.key_l = false }
+    else if code == KEY_RIGHT { a.key_r = false }
+}
+
+// Native unit test proving the full game loop & WebGL batcher run cleanly under Host.Null!
+test "full app loop renders fairground quads and balloons under Host.Null" {
+    provide { Host.Null } {
+        let app = app_new(42u32, false, false)
+        app.prepare_audio()
+        assert(app.audio_uploaded)
+        app.resize(390.0, 844.0, 0.0, 0.0, 2.0)
+        app.demo()
+        app.frame(0.016, 20261228, 20261227)
+        assert(app.scene.calls > 0u32)
+        app.start_run(true, 42u32, false, 0, 0)
+        app.pointer_down(200.0, 200.0, 0)
+        app.pointer_up(200.0, 200.0)
+        app.frame(0.016, 20261228, 20261227)
+        assert(app.w.shots == 1)
+        assert(app.scene.calls > 0u32)
+    }
+}

@@ -1,0 +1,651 @@
+// WASM FFI bridge for Pimkin.
+// Wires Host to browser WASM `extern service` imports and exports
+// both the full-game App API (`app_*`) and headless Engine API (`world_*`).
+
+extern service WasmHost {
+    fn gl_begin(s: f32, ox: f32, oy: f32, time: f32) = "gl_begin"
+    fn gl_flush_quads(verts: [u32], quad_count: u32) = "gl_flush_quads"
+    fn gl_flush_balls(insts: [f32], ball_count: u32, mr: f32, mg: f32, mb: f32, ma: f32, wr: f32, wg: f32, wb: f32, wa: f32) = "gl_flush_balls"
+    fn gl_set_layout(s: f32, u: f32, ox: f32, oy: f32, wide: u32) = "gl_set_layout"
+
+    fn audio_upload(snd_id: i32, samples: [f32], sample_rate: u32) = "audio_upload"
+    fn audio_play(snd_id: i32, vol: f32, rate: f32, delay: f32, is_music: u32) = "audio_play"
+    fn audio_set_music_gain(gain: f32) = "audio_set_music_gain"
+    fn audio_time() -> f64 = "audio_time"
+    fn audio_wake() = "audio_wake"
+    fn audio_sleep() = "audio_sleep"
+    fn audio_set_volume(vol: f32) = "audio_set_volume"
+
+    fn ui_set_mode(mode: i32) = "ui_set_mode"
+    fn ui_hud(
+        score: i64, best: i64, rival: i64, level: i32, daily: i32,
+        merges: i32, goal_merges: i32, armed: i32, streak: i32,
+        blitz_mode: i32, blitz_secs: f64,
+        goal_kind: i32, goal_t: i32, goal_n: i32, goal_have: i32,
+        combo: i32, inv: [i32]
+    ) = "ui_hud"
+    fn ui_announce(kind: i32, arg: i32, title: [u8], body: [u8]) = "ui_announce"
+    fn ui_card_visible(on: i32) = "ui_card_visible"
+    fn ui_cheer(power_id: i32) = "ui_cheer"
+    fn ui_open_pick(offers: [i32], owned: [i32]) = "ui_open_pick"
+    fn ui_open_guide(power_id: i32, title: [u8]) = "ui_open_guide"
+    fn ui_charm_row(charms: [i32]) = "ui_charm_row"
+    fn ui_game_over(
+        score: i64, level: i32, top: i32, reason_time: i32, is_record: i32,
+        old_best: i64, merges_left: i32, rival: i64, blitz: i32, daily: i32,
+        max_combo: i32, max_streak: i32, banks: i32, golds: i32
+    ) = "ui_game_over"
+    fn ui_title_info(has_saved: i32, best: i64, best_blitz: i64, daily_best: i64, has_daily_today: i32) = "ui_title_info"
+    fn vibrate(ms: i32) = "vibrate"
+    fn save_run(slot: i32, json: [u8]) = "save_run"
+    fn clear_run(slot: i32) = "clear_run"
+    fn save_meta(key: i32, val: i64) = "save_meta"
+    fn save_made(t: i32, count: i32) = "save_made"
+    fn save_daily(day: i32, best: i64, prev: i64, prev_day: i32, run: i32) = "save_daily"
+}
+
+pub layer WasmHostBridge: Host needs { WasmHost } {
+    fn gl_begin(s: f32, ox: f32, oy: f32, time: f32) { WasmHost.gl_begin(s, ox, oy, time) }
+    fn gl_flush_quads(verts: [u32], quad_count: u32) { WasmHost.gl_flush_quads(verts, quad_count) }
+    fn gl_flush_balls(insts: [f32], ball_count: u32, mr: f32, mg: f32, mb: f32, ma: f32, wr: f32, wg: f32, wb: f32, wa: f32) {
+        WasmHost.gl_flush_balls(insts, ball_count, mr, mg, mb, ma, wr, wg, wb, wa)
+    }
+    fn gl_set_layout(s: f32, u: f32, ox: f32, oy: f32, wide: u32) { WasmHost.gl_set_layout(s, u, ox, oy, wide) }
+
+    fn audio_upload(snd_id: i32, samples: [f32], sample_rate: u32) { WasmHost.audio_upload(snd_id, samples, sample_rate) }
+    fn audio_play(snd_id: i32, vol: f32, rate: f32, delay: f32, is_music: u32) { WasmHost.audio_play(snd_id, vol, rate, delay, is_music) }
+    fn audio_set_music_gain(gain: f32) { WasmHost.audio_set_music_gain(gain) }
+    fn audio_time() -> f64 { WasmHost.audio_time() }
+    fn audio_wake() { WasmHost.audio_wake() }
+    fn audio_sleep() { WasmHost.audio_sleep() }
+    fn audio_set_volume(vol: f32) { WasmHost.audio_set_volume(vol) }
+
+    fn ui_set_mode(mode: i32) { WasmHost.ui_set_mode(mode) }
+    fn ui_hud(
+        score: i64, best: i64, rival: i64, level: i32, daily: i32,
+        merges: i32, goal_merges: i32, armed: i32, streak: i32,
+        blitz_mode: i32, blitz_secs: f64,
+        goal_kind: i32, goal_t: i32, goal_n: i32, goal_have: i32,
+        combo: i32, inv: [i32]
+    ) {
+        WasmHost.ui_hud(score, best, rival, level, daily, merges, goal_merges, armed, streak, blitz_mode, blitz_secs, goal_kind, goal_t, goal_n, goal_have, combo, inv)
+    }
+    fn ui_announce(kind: i32, arg: i32, title: [u8], body: [u8]) { WasmHost.ui_announce(kind, arg, title, body) }
+    fn ui_card_visible(on: i32) { WasmHost.ui_card_visible(on) }
+    fn ui_cheer(power_id: i32) { WasmHost.ui_cheer(power_id) }
+    fn ui_open_pick(offers: [i32], owned: [i32]) { WasmHost.ui_open_pick(offers, owned) }
+    fn ui_open_guide(power_id: i32, title: [u8]) { WasmHost.ui_open_guide(power_id, title) }
+    fn ui_charm_row(charms: [i32]) { WasmHost.ui_charm_row(charms) }
+    fn ui_game_over(
+        score: i64, level: i32, top: i32, reason_time: i32, is_record: i32,
+        old_best: i64, merges_left: i32, rival: i64, blitz: i32, daily: i32,
+        max_combo: i32, max_streak: i32, banks: i32, golds: i32
+    ) {
+        WasmHost.ui_game_over(score, level, top, reason_time, is_record, old_best, merges_left, rival, blitz, daily, max_combo, max_streak, banks, golds)
+    }
+    fn ui_title_info(has_saved: i32, best: i64, best_blitz: i64, daily_best: i64, has_daily_today: i32) {
+        WasmHost.ui_title_info(has_saved, best, best_blitz, daily_best, has_daily_today)
+    }
+    fn vibrate(ms: i32) { WasmHost.vibrate(ms) }
+    fn save_run(slot: i32, json: [u8]) { WasmHost.save_run(slot, json) }
+    fn clear_run(slot: i32) { WasmHost.clear_run(slot) }
+    fn save_meta(key: i32, val: i64) { WasmHost.save_meta(key, val) }
+    fn save_made(t: i32, count: i32) { WasmHost.save_made(t, count) }
+    fn save_daily(day: i32, best: i64, prev: i64, prev_day: i32, run: i32) { WasmHost.save_daily(day, best, prev, prev_day, run) }
+}
+
+// =========================================================================
+// Full Browser App API (`app_*`)
+// =========================================================================
+
+@export("app_new")
+pub fn app_new_export(seed: u32, calm: u32, touch: u32) -> u64 {
+    let app = app_new(seed, calm != 0u32, touch != 0u32)
+    match std.hot.try_box_new(move app) {
+        .Ok(h) => h
+        .Err(_) => 0u64
+    }
+}
+
+@export("app_drop")
+pub fn app_drop_export(h: u64) -> u32 {
+    if std.hot.try_box_drop<App>(h) { 1u32 } else { 0u32 }
+}
+
+@export("app_init_meta")
+pub fn app_init_meta(
+    h: u64,
+    best: i64, best_blitz: i64, met: u32, knows: u32,
+    daily_day: i32, daily_best: i64, daily_prev: i64, daily_prev_day: i32, daily_run: i32,
+    has_saved: u32, made_in: [i32]
+) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.best = best
+    app.best_blitz = best_blitz
+    app.met = met | 6u32
+    app.knows = knows
+    app.daily_day = daily_day
+    app.daily_best = daily_best
+    app.daily_prev = daily_prev
+    app.daily_prev_day = daily_prev_day
+    app.daily_run = daily_run
+    app.has_saved_run = has_saved != 0u32
+    let lim = if made_in.len() < 12 { made_in.len() } else { 12 }
+    for i in 0..lim {
+        app.made[i] = made_in[i]
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_set_settings")
+pub fn app_set_settings(h: u64, sound: u32, extra: u32, music: u32, vibrate: u32, vol: f64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.snd.on = sound != 0u32
+    app.snd.extra = extra != 0u32
+    app.snd.music = music != 0u32
+    app.vibrate_on = vibrate != 0u32
+    app.snd.vol = vol
+    WasmHost.audio_set_volume(vol.to_f32())
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_prepare_audio")
+pub fn app_prepare_audio(h: u64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.prepare_audio()
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_register_uv")
+pub fn app_register_uv(h: u64, slot: u32, u0: f32, v0: f32, uw: f32, vh: f32, page: u32) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.scene.register_uv(slot.to_u64(), u0, v0, uw, vh, page)
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_register_glyph")
+pub fn app_register_glyph(
+    h: u64, cp: u32, adv: f32,
+    gu0: f32, gv0: f32, guw: f32, gvh: f32,
+    ou0: f32, ov0: f32, ouw: f32, ovh: f32
+) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.scene.register_glyph(cp, adv, gu0, gv0, guw, gvh, ou0, ov0, ouw, ovh)
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_resize")
+pub fn app_resize(h: u64, vw: f64, vh: f64, safe_t: f64, safe_b: f64, dpr: f64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.resize(vw, vh, safe_t, safe_b, dpr)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_demo")
+pub fn app_demo(h: u64, today: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.demo()
+        app.push_title_info(today)
+        app.push_hud()
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_frame")
+pub fn app_frame(h: u64, dt: f64, today: i32, yesterday: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.frame(dt, today, yesterday)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_start")
+pub fn app_start(h: u64, seed: u32, blitz: u32, daily: i32, rival: i64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.start_run(true, seed, blitz != 0u32, daily, rival)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_again")
+pub fn app_again(h: u64, today: i32, rand_seed: u32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    let is_daily = app.w.daily > 0
+    let is_blitz = app.w.blitz_mode
+    let rival = app.w.rival
+    let seed = if is_daily { (today * 31).to_u32() } else if rival > 0 { app.w.seed0 } else { rand_seed }
+    let daily = if is_daily { today } else { 0 }
+    provide { WasmHostBridge } {
+        app.start_run(true, seed, is_blitz, daily, rival)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_resume")
+pub fn app_resume(h: u64, json: [u8]) -> u32 needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    let ok = provide { WasmHostBridge } {
+        app.resume_json(json)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+    if ok { 1u32 } else { 0u32 }
+}
+
+@export("app_go_title")
+pub fn app_go_title(h: u64, today: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.go_title(today)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_pause")
+pub fn app_pause(h: u64, on: u32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.set_pause(on != 0u32)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_pointer_move")
+pub fn app_pointer_move(h: u64, cx: f64, cy: f64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.pointer_move(cx, cy)
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_pointer_down")
+pub fn app_pointer_down(h: u64, cx: f64, cy: f64, button: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.pointer_down(cx, cy, button)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_pointer_up")
+pub fn app_pointer_up(h: u64, cx: f64, cy: f64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.pointer_up(cx, cy)
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_pointer_cancel")
+pub fn app_pointer_cancel(h: u64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.pointer_down = false
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_context_menu")
+pub fn app_context_menu(h: u64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.context_menu()
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_key_down")
+pub fn app_key_down(h: u64, code: i32, shift: u32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.key_down(code, shift != 0u32)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_key_up")
+pub fn app_key_up(h: u64, code: i32, shift: u32) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.key_up(code, shift != 0u32)
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_blur")
+pub fn app_blur(h: u64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    app.key_l = false
+    app.key_r = false
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_use_power")
+pub fn app_use_power(h: u64, id: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.use_power(id)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_cancel_armed")
+pub fn app_cancel_armed(h: u64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    if app.w.armed != POWER_NONE {
+        let _ = app.w.arm(app.w.armed)
+    }
+    provide { WasmHostBridge } {
+        app.push_hud()
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_trigger_twister")
+pub fn app_trigger_twister(h: u64) {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    if app.w.armed == POWER_TWISTER {
+        let _ = app.w.fire()
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_choose_charm")
+pub fn app_choose_charm(h: u64, id: i32) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.choose_charm(id)
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_save_now")
+pub fn app_save_now(h: u64) needs { WasmHost } {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return }
+    provide { WasmHostBridge } {
+        app.save_run()
+    }
+    let _ = std.hot.try_box_put(h, move app)
+}
+
+@export("app_get_mode")
+pub fn app_get_mode(h: u64) -> i32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0 }
+    let m = app.mode
+    let _ = std.hot.try_box_put(h, move app)
+    m
+}
+
+@export("app_get_calls")
+pub fn app_get_calls(h: u64) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    let c = app.scene.calls
+    let _ = std.hot.try_box_put(h, move app)
+    c
+}
+
+@export("app_get_layout")
+pub fn app_get_layout(h: u64, mut out: [f64]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    if out.len() >= 11 && app.has_layout {
+        out[0] = app.layout.s
+        out[1] = app.layout.u
+        out[2] = if app.layout.wide { 1.0 } else { 0.0 }
+        out[3] = app.layout.ox
+        out[4] = app.layout.oy
+        out[5] = app.layout.vw
+        out[6] = app.layout.vh
+        out[7] = app.layout.l
+        out[8] = app.layout.r
+        out[9] = app.layout.t
+        out[10] = app.layout.b
+        let _ = std.hot.try_box_put(h, move app)
+        return 1u32
+    }
+    let _ = std.hot.try_box_put(h, move app)
+    0u32
+}
+
+@export("app_world_json")
+pub fn app_world_json(h: u64, mut out: [u8]) -> u32 {
+    let .Some(app) = std.hot.try_box_take<App>(h) else { return 0u32 }
+    let s = save_world_json(app.w)
+    let bytes = std.bytes.of_str(s)
+    let n = bytes.len()
+    let written = if n <= out.len() { n } else { 0 }
+    for i in 0..written {
+        out[i] = bytes[i]
+    }
+    let _ = std.hot.try_box_put(h, move app)
+    written.to_u32()
+}
+
+// =========================================================================
+// Standalone Headless Engine API (`world_*`) — zero DOM / zero Host imports
+// =========================================================================
+
+@export("world_new")
+pub fn world_new_export(seed: u32, blitz: u32) -> u64 {
+    let w = world_new(seed, blitz != 0u32)
+    match std.hot.try_box_new(move w) {
+        .Ok(h) => h
+        .Err(_) => 0u64
+    }
+}
+
+@export("world_drop")
+pub fn world_drop_export(h: u64) -> u32 {
+    if std.hot.try_box_drop<World>(h) { 1u32 } else { 0u32 }
+}
+
+@export("world_step")
+pub fn world_step(h: u64, steps: u32, dt: f64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    let h_dt = if dt > 0.0 { dt } else { 1.0 / 120.0 }
+    for _ in 0u64..steps.to_u64() {
+        if w.dead { break }
+        w.step(h_dt)
+    }
+    let _ = std.hot.try_box_put(h, move w)
+}
+
+@export("world_new_goal")
+pub fn world_new_goal(h: u64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.new_goal()
+    let _ = std.hot.try_box_put(h, move w)
+}
+
+@export("world_set_aim")
+pub fn world_set_aim(h: u64, a: f64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.set_aim(a)
+    let _ = std.hot.try_box_put(h, move w)
+}
+
+@export("world_fire")
+pub fn world_fire(h: u64) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let ok = w.fire()
+    let _ = std.hot.try_box_put(h, move w)
+    if ok { 1u32 } else { 0u32 }
+}
+
+@export("world_swap")
+pub fn world_swap(h: u64) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.swap()
+    let _ = std.hot.try_box_put(h, move w)
+}
+
+@export("world_arm")
+pub fn world_arm(h: u64, id: i32) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let ok = w.arm(id)
+    let _ = std.hot.try_box_put(h, move w)
+    if ok { 1u32 } else { 0u32 }
+}
+
+@export("world_use_at")
+pub fn world_use_at(h: u64, x: f64, y: f64) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let ok = w.use_at(x, y)
+    let _ = std.hot.try_box_put(h, move w)
+    if ok { 1u32 } else { 0u32 }
+}
+
+@export("world_choose")
+pub fn world_choose(h: u64, id: i32) {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    w.choose(id)
+    let _ = std.hot.try_box_put(h, move w)
+}
+
+@export("world_add_body")
+pub fn world_add_body(h: u64, t: i32, x: f64, y: f64, vx: f64, vy: f64, r0: f64) -> i32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return -1 }
+    let idx = w.add_body(t, x, y, vx, vy, r0)
+    let id = w.bodies[idx].id
+    let _ = std.hot.try_box_put(h, move w)
+    id
+}
+
+@export("world_rnd")
+pub fn world_rnd(h: u64) -> f64 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0.0 }
+    let v = w.rnd()
+    let _ = std.hot.try_box_put(h, move w)
+    v
+}
+
+// Writes trace summary [x, y, r, hit_t, hit_idx, n_pts, n_bounces] into out[0..7]
+// and pts as pairs starting at out[7..7+2*n_pts]
+@export("world_trace")
+pub fn world_trace(h: u64, a: f64, mut out: [f64]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let tr = w.trace(a)
+    let hit_t = if tr.hit_idx >= 0 { w.bodies[tr.hit_idx.to_u64()].t } else { -99 }
+    if out.len() >= 7 {
+        out[0] = tr.x
+        out[1] = tr.y
+        out[2] = tr.r
+        out[3] = hit_t.to_f64()
+        out[4] = tr.hit_idx.to_f64()
+        out[5] = tr.pts_x.len().to_f64()
+        out[6] = tr.bounces_x.len().to_f64()
+        let o: u64 = 7
+        for i in 0..tr.pts_x.len() {
+            if o + 1 < out.len() {
+                out[o] = tr.pts_x[i]
+                out[o + 1] = tr.pts_y[i]
+                o += 2
+            }
+        }
+    }
+    let _ = std.hot.try_box_put(h, move w)
+    1u32
+}
+
+// Packs scalar state into f64 array (length >= 36):
+// [0]=score, [1]=level, [2]=merges, [3]=shots, [4]=combo, [5]=top, [6]=armed, [7]=aim,
+// [8]=cool, [9]=fuse, [10]=swirl, [11]=calm, [12]=danger, [13]=dead, [14]=ready,
+// [15]=streak, [16]=cur, [17]=cur_gold, [18]=next, [19]=next_gold, [20]=loaded,
+// [21]=bodies_len, [22]=drops_len, [23]=ev_len, [24]=offer_len,
+// [25..31]=inv[0..6], [31..34]=offer[0..3] (-1 if absent), [34]=line, [35]=t
+@export("world_read_state")
+pub fn world_read_state(h: u64, mut out: [f64]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    if out.len() >= 36 {
+        out[0] = w.score.to_f64()
+        out[1] = w.level.to_f64()
+        out[2] = w.merges.to_f64()
+        out[3] = w.shots.to_f64()
+        out[4] = w.combo.to_f64()
+        out[5] = w.top.to_f64()
+        out[6] = w.armed.to_f64()
+        out[7] = w.aim
+        out[8] = w.cool
+        out[9] = w.fuse
+        out[10] = w.swirl
+        out[11] = w.calm
+        out[12] = w.danger
+        out[13] = if w.dead { 1.0 } else { 0.0 }
+        out[14] = if w.ready() { 1.0 } else { 0.0 }
+        out[15] = w.streak.to_f64()
+        out[16] = w.cur.to_f64()
+        out[17] = if w.cur_gold { 1.0 } else { 0.0 }
+        out[18] = w.next.to_f64()
+        out[19] = if w.next_gold { 1.0 } else { 0.0 }
+        out[20] = w.loaded().to_f64()
+        out[21] = w.bodies.len().to_f64()
+        out[22] = w.drops.len().to_f64()
+        out[23] = w.ev.len().to_f64()
+        out[24] = w.offer.len().to_f64()
+        for p in 0u64..6u64 {
+            out[25 + p] = w.inv[p].to_f64()
+        }
+        for oi in 0u64..3u64 {
+            out[31 + oi] = if oi < w.offer.len() { w.offer[oi].to_f64() } else { -1.0 }
+        }
+        out[34] = w.line()
+        out[35] = w.t
+    }
+    let _ = std.hot.try_box_put(h, move w)
+    1u32
+}
+
+// Packs bodies as 8 f64s each: [id, t, x, y, r, ang, landed, gold]
+@export("world_read_bodies")
+pub fn world_read_bodies(h: u64, mut out: [f64]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let max_b = out.len() / 8
+    let n = if w.bodies.len() < max_b { w.bodies.len() } else { max_b }
+    for i in 0..n {
+        let b = w.bodies[i]
+        let o = i * 8
+        out[o] = b.id.to_f64()
+        out[o + 1] = b.t.to_f64()
+        out[o + 2] = b.x
+        out[o + 3] = b.y
+        out[o + 4] = b.r
+        out[o + 5] = b.ang
+        out[o + 6] = if b.landed { 1.0 } else { 0.0 }
+        out[o + 7] = if b.gold { 1.0 } else { 0.0 }
+    }
+    let _ = std.hot.try_box_put(h, move w)
+    n.to_u32()
+}
+
+// Writes event kind codes into out and clears world.ev; returns count
+@export("world_drain_events")
+pub fn world_drain_events(h: u64, mut out: [i32]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let n = w.ev.len()
+    let lim = if n < out.len() { n } else { out.len() }
+    for i in 0..lim {
+        out[i] = w.ev[i].kind
+    }
+    w.ev.clear()
+    let _ = std.hot.try_box_put(h, move w)
+    n.to_u32()
+}
+
+@export("world_save")
+pub fn world_save(h: u64, mut out: [u8]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0u32 }
+    let s = save_world_json(w)
+    let bytes = std.bytes.of_str(s)
+    let n = bytes.len()
+    let written = if n <= out.len() { n } else { 0 }
+    for i in 0..written {
+        out[i] = bytes[i]
+    }
+    let _ = std.hot.try_box_put(h, move w)
+    written.to_u32()
+}
+
+@export("world_load")
+pub fn world_load(json: [u8]) -> u64 {
+    let .Some(w) = load_world_json(json) else { return 0u64 }
+    match std.hot.try_box_new(move w) {
+        .Ok(h) => h
+        .Err(_) => 0u64
+    }
+}

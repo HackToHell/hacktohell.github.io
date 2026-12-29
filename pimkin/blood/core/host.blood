@@ -1,0 +1,87 @@
+// Typed effect service abstracting browser WebGL2, WebAudio, DOM HUD, haptics, and storage.
+// Pure Blood tests mock this service; pimkin_wasm bridges it to WASM `extern service` imports.
+
+pub service Host {
+    // WebGL2 batcher
+    fn gl_begin(s: f32, ox: f32, oy: f32, time: f32)
+    fn gl_flush_quads(verts: [u32], quad_count: u32)
+    fn gl_flush_balls(insts: [f32], ball_count: u32, mr: f32, mg: f32, mb: f32, ma: f32, wr: f32, wg: f32, wb: f32, wa: f32)
+    fn gl_set_layout(s: f32, u: f32, ox: f32, oy: f32, wide: u32)
+
+    // WebAudio
+    fn audio_upload(snd_id: i32, samples: [f32], sample_rate: u32)
+    fn audio_play(snd_id: i32, vol: f32, rate: f32, delay: f32, is_music: u32)
+    fn audio_set_music_gain(gain: f32)
+    fn audio_time() -> f64
+    fn audio_wake()
+    fn audio_sleep()
+    fn audio_set_volume(vol: f32)
+
+    // UI / DOM / Haptics / Persistence
+    fn ui_set_mode(mode: i32)
+    fn ui_hud(
+        score: i64, best: i64, rival: i64, level: i32, daily: i32,
+        merges: i32, goal_merges: i32, armed: i32, streak: i32,
+        blitz_mode: i32, blitz_secs: f64,
+        goal_kind: i32, goal_t: i32, goal_n: i32, goal_have: i32,
+        combo: i32, inv: [i32]
+    )
+    fn ui_announce(kind: i32, arg: i32, title: [u8], body: [u8])
+    fn ui_card_visible(on: i32)
+    fn ui_cheer(power_id: i32)
+    fn ui_open_pick(offers: [i32], owned: [i32])
+    fn ui_open_guide(power_id: i32, title: [u8])
+    fn ui_charm_row(charms: [i32])
+    fn ui_game_over(
+        score: i64, level: i32, top: i32, reason_time: i32, is_record: i32,
+        old_best: i64, merges_left: i32, rival: i64, blitz: i32, daily: i32,
+        max_combo: i32, max_streak: i32, banks: i32, golds: i32
+    )
+    fn ui_title_info(has_saved: i32, best: i64, best_blitz: i64, daily_best: i64, has_daily_today: i32)
+    fn vibrate(ms: i32)
+    fn save_run(slot: i32, json: [u8])
+    fn clear_run(slot: i32)
+    fn save_meta(key: i32, val: i64)
+    fn save_made(t: i32, count: i32)
+    fn save_daily(day: i32, best: i64, prev: i64, prev_day: i32, run: i32)
+}
+
+pub layer Host.Null: Host {
+    fn gl_begin(_s: f32, _ox: f32, _oy: f32, _time: f32) {}
+    fn gl_flush_quads(_verts: [u32], _quad_count: u32) {}
+    fn gl_flush_balls(_insts: [f32], _ball_count: u32, _mr: f32, _mg: f32, _mb: f32, _ma: f32, _wr: f32, _wg: f32, _wb: f32, _wa: f32) {}
+    fn gl_set_layout(_s: f32, _u: f32, _ox: f32, _oy: f32, _wide: u32) {}
+    fn audio_upload(_snd_id: i32, _samples: [f32], _sample_rate: u32) {}
+    fn audio_play(_snd_id: i32, _vol: f32, _rate: f32, _delay: f32, _is_music: u32) {}
+    fn audio_set_music_gain(_gain: f32) {}
+    fn audio_time() -> f64 { 1.0 }
+    fn audio_wake() {}
+    fn audio_sleep() {}
+    fn audio_set_volume(_vol: f32) {}
+    fn ui_set_mode(_mode: i32) {}
+    fn ui_hud(
+        _score: i64, _best: i64, _rival: i64, _level: i32, _daily: i32,
+        _merges: i32, _goal_merges: i32, _armed: i32, _streak: i32,
+        _blitz_mode: i32, _blitz_secs: f64,
+        _goal_kind: i32, _goal_t: i32, _goal_n: i32, _goal_have: i32,
+        _combo: i32, _inv: [i32]
+    ) {}
+    fn ui_announce(_kind: i32, _arg: i32, _title: [u8], _body: [u8]) {}
+    fn ui_card_visible(_on: i32) {}
+    fn ui_cheer(_power_id: i32) {}
+    fn ui_open_pick(_offers: [i32], _owned: [i32]) {}
+    fn ui_open_guide(_power_id: i32, _title: [u8]) {}
+    fn ui_charm_row(_charms: [i32]) {}
+    fn ui_game_over(
+        _score: i64, _level: i32, _top: i32, _reason_time: i32, _is_record: i32,
+        _old_best: i64, _merges_left: i32, _rival: i64, _blitz: i32, _daily: i32,
+        _max_combo: i32, _max_streak: i32, _banks: i32, _golds: i32
+    ) {}
+    fn ui_title_info(_has_saved: i32, _best: i64, _best_blitz: i64, _daily_best: i64, _has_daily_today: i32) {}
+    fn vibrate(_ms: i32) {}
+    fn save_run(_slot: i32, _json: [u8]) {}
+    fn clear_run(_slot: i32) {}
+    fn save_meta(_key: i32, _val: i64) {}
+    fn save_made(_t: i32, _count: i32) {}
+    fn save_daily(_day: i32, _best: i64, _prev: i64, _prev_day: i32, _run: i32) {}
+}
