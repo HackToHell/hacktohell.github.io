@@ -24,8 +24,8 @@
 <meta property="og:image:alt" content="Pimkin balloon critters floating over a fair at night">
 <meta name="twitter:card" content="summary_large_image">
 <style>html{background:#1c2a52}</style>
-  <script type="module" crossorigin src="./assets/index-DX8yoH89.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-D5LKjPKR.css">
+  <script type="module" crossorigin src="./assets/index-Bw01-zXZ.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-CAIBVdmy.css">
 </head>
 <body class="title">
 <canvas id="game" aria-label="Pimkin play field. Aim with the mouse or arrow keys, fire with click or space."></canvas>
@@ -45,15 +45,21 @@
   <div id="title" class="over"><h1 id="logo">Pimkin</h1><p id="tagline">Squish matching pairs. Keep the pile above the flags.</p>
     <div class="stack"><button class="go" id="bPlay">Play</button><div class="row"><button class="go alt teal" id="bDaily">Daily run</button><button class="go alt" id="bBlitz">2-Min Blitz</button></div></div>
     <p id="titleBest" hidden></p>
-    <div class="links"><button id="bNew" hidden>Start over</button><button id="bAlbum">Album</button><button id="bInstall" hidden>Install the game</button></div></div>
+    <div class="links"><button id="bNew" hidden>Start over</button><button id="bAlbum">Album</button><button id="bSet">Settings</button><button id="bInstall" hidden>Install the game</button></div></div>
   <div id="paused" class="over veil" hidden><h2>Paused</h2><div class="charms named"></div><p id="charmInfo"></p><button class="go" id="bResume">Resume</button>
-    <div class="grid"><button class="go alt" id="bGuide">What powers do</button><button class="go alt" id="bAlbum3">Album</button><button class="go alt" id="bMusic2">Music</button><button class="go alt" id="bMute2">Mute</button><button class="go alt" id="bFull" hidden>Full screen</button><button class="go alt" id="bInstall2" hidden>Install</button><button class="go alt" id="bRestart">Start over</button><button class="go alt" id="bQuit">Title screen</button></div>
+    <div class="grid"><button class="go alt" id="bGuide">What powers do</button><button class="go alt" id="bAlbum3">Album</button><button class="go alt" id="bSet2">Settings</button><button class="go alt" id="bFull" hidden>Full screen</button><button class="go alt" id="bInstall2" hidden>Install</button><button class="go alt" id="bRestart">Start over</button><button class="go alt" id="bQuit">Title screen</button></div>
     <p id="keys">Aim with the mouse or arrow keys. Click or press space to fire. X or right-click swaps, or cancels a power. Keys 1 to 6 use powers.</p><span class="ver" id="ver"></span></div>
   <div id="end" class="over veil" hidden><canvas id="endFace"></canvas><h2 id="endTitle">The flags are down</h2><div class="big" id="endScore"></div><div id="endStats"></div><p id="endNote"></p><div class="stack"><button class="go" id="bAgain">Play again</button><button class="go alt teal" id="bShare">Share</button></div><div class="links"><button id="bAlbum2">Album</button><button id="bHome">Title screen</button><button id="bInstall3" hidden>Install the game</button></div></div>
 </main>
 <dialog id="dlg"><header><h2>Pimkin album</h2><button class="x" id="bClose">Close</button></header><p id="metCount"></p><div id="album"></div></dialog>
 <dialog id="dailyDlg"><header><h2>Daily run</h2><button class="x" id="bDailyX">Close</button></header><p>Today everyone gets the same pimkins in the same order. Play as often as you like, your best score counts. There is a new one tomorrow.</p><div id="dstats"></div><button class="go" id="bDailyGo"></button></dialog>
 <dialog id="vsDlg"><header><h2>Beat this score</h2><button class="x" id="bVsX">Not now</button></header><div class="big" id="vsScore"></div><p id="vsNote"></p><button class="go" id="bVsGo">Take the challenge</button></dialog>
+<dialog id="setDlg"><header><h2>Settings</h2><button class="x" id="bSetX">Close</button></header>
+  <label class="opt"><span><b>Sounds</b>Merges, pops and powers</span><input type="checkbox" role="switch" id="setSound"></label>
+  <label class="opt"><span><b>Extra sounds</b>Cannon, bumps, warnings and jingles</span><input type="checkbox" role="switch" id="setExtra"></label>
+  <label class="opt"><span><b>Music</b>A slow fairground waltz</span><input type="checkbox" role="switch" id="setMusic"></label>
+  <label class="opt vol"><span><b>Volume</b></span><input type="range" id="setVol" min="5" max="100" step="5"></label>
+  <label class="opt" id="rowBuzz"><span><b>Vibration</b>A short buzz when balloons merge</span><input type="checkbox" role="switch" id="setBuzz"></label></dialog>
 <dialog id="pick"><h2>Pick a charm</h2><p>It lasts for the rest of this run.</p><div id="plist"></div></dialog>
 <dialog id="guide"><header><h2></h2><button class="x" id="bGot">Got it</button></header><div id="glist"></div><p id="gnote">Powers drop in by parachute as you merge. You can hold three of each.</p></dialog>
 <dialog id="shareDlg"><header><h2>Share your run</h2><button class="x" id="bShareX">Close</button></header><img id="shareImg" alt="Poster of your Pimkin run"><p id="shareHint"></p><div class="grid"><button class="go alt" id="bShareCopy">Copy picture</button><button class="go alt" id="bShareSave">Save picture</button><button class="go alt teal" id="bShareTxt">Copy challenge link</button></div></dialog>
